@@ -55,6 +55,7 @@ export interface DesktopApi {
     pause: () => Promise<Result<CollectionTaskState>>
     resume: () => Promise<Result<CollectionTaskState>>
     stop: () => Promise<Result<CollectionTaskState>>
+    clear: () => Promise<Result<CollectionTaskState>>
     getState: () => Promise<Result<CollectionTaskState>>
     export: (includeIncomplete?: boolean) => Promise<Result<string | null>>
     onEvent: (listener: (event: CollectionEvent) => void) => () => void

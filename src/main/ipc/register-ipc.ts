@@ -149,6 +149,7 @@ export const registerIpc = (
   handle(IPC.collectionPause, () => services.collection.pause())
   handle(IPC.collectionResume, () => services.collection.resume())
   handle(IPC.collectionStop, () => services.collection.stop())
+  handle(IPC.collectionClear, () => services.collection.reset())
   handle(IPC.collectionState, () => ok(services.collection.getState()))
   handle(IPC.collectionExport, async (includeIncomplete: boolean = false) =>
     services.exporter.exportCollection(

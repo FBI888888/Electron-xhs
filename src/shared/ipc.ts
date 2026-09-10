@@ -25,6 +25,7 @@ export const IPC = {
   collectionPause: 'collection:pause',
   collectionResume: 'collection:resume',
   collectionStop: 'collection:stop',
+  collectionClear: 'collection:clear',
   collectionState: 'collection:state',
   collectionExport: 'collection:export',
   collectionEvent: 'collection:event',

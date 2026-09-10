@@ -108,4 +108,36 @@ describe('CollectionService account recovery', () => {
     expect(savedUsage.find((account) => account.id === 'account-1')?.todayUseCount).toBe(0)
     expect(savedUsage.find((account) => account.id === 'account-2')?.todayUseCount).toBe(1)
   })
+
+  it('rejects reset while a task is running and clears a completed task', async () => {
+    const sessions = {
+      cancelRefreshes: () => undefined,
+      listInternal: async () => [makeAccount('account-1', 'cookie')],
+      saveUsage: async () => undefined,
+      refreshInternal: async () => err('AUTH_EXPIRED', 'unused')
+    }
+    let releaseCollect: (() => void) | undefined
+    const blocked = new CollectionService(sessions, {
+      collect: () => new Promise((resolve) => {
+        releaseCollect = () => resolve({ data: { name: '测试达人' }, errors: [] })
+      })
+    })
+    const started = await blocked.start(input)
+    expect(started.ok).toBe(true)
+    expect(blocked.reset().ok).toBe(false)
+    blocked.stop()
+    releaseCollect?.()
+
+    const service = new CollectionService(sessions, {
+      collect: async () => ({ data: { name: '测试达人' }, errors: [] })
+    })
+    const completed = await runTask(service)
+    expect(completed.status).toBe('completed')
+    const reset = service.reset()
+    expect(reset.ok).toBe(true)
+    if (reset.ok) {
+      expect(reset.data.status).toBe('idle')
+      expect(reset.data.targets).toEqual([])
+    }
+  })
 })

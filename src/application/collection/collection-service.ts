@@ -112,6 +112,15 @@ export class CollectionService {
     return ok(this.getState())
   }
 
+  reset(): Result<CollectionTaskState> {
+    if (['preparing', 'running', 'paused', 'stopping'].includes(this.state.status)) {
+      return err('CONFLICT', '正在采集中，无法清空列表')
+    }
+    this.state = createIdleTaskState()
+    this.emitState()
+    return ok(this.getState())
+  }
+
   private async run(input: CollectionTaskInput): Promise<void> {
     const workerCount = input.settings.concurrency
     try {

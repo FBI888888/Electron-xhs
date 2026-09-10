@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Download, FileInput, Pause, Play, RotateCcw, Square, TextCursorInput } from 'lucide-react'
+import { Download, FileInput, Pause, Play, RotateCcw, Square, TextCursorInput, Trash2 } from 'lucide-react'
 import type { CollectionTarget } from '@shared/models'
 import { parseProfileUrls } from '@domain/profile-url'
 import { Button } from '@renderer/components/Button'
@@ -27,6 +27,7 @@ export const CollectionPage = () => {
   const [importText, setImportText] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [includeIncomplete, setIncludeIncomplete] = useState(false)
+  const [clearOpen, setClearOpen] = useState(false)
   const running = ['preparing', 'running', 'paused', 'stopping'].includes(task.status)
   const visibleTargets = task.status === 'idle' ? draftTargets : task.targets
   const selected = visibleTargets.find((target) => target.id === selectedId) ?? null
@@ -85,6 +86,18 @@ export const CollectionPage = () => {
     if (result.data) pushToast({ kind: 'success', title: '导出成功', message: result.data })
   }
 
+  const clearList = async (): Promise<void> => {
+    const result = await window.desktop.collection.clear()
+    if (!result.ok) {
+      pushToast({ kind: 'warning', title: '无法清空', message: result.error.message })
+      return
+    }
+    setDraftTargets([])
+    setSelectedId(null)
+    setClearOpen(false)
+    pushToast({ kind: 'success', title: '已清空', message: '采集列表已清空' })
+  }
+
   const summary = useMemo(() => ({ success: task.succeeded, failed: task.failed, pending: Math.max(0, task.total - task.completed) }), [task])
 
   return (
@@ -97,6 +110,7 @@ export const CollectionPage = () => {
             <Button icon={<FileInput size={16} />} disabled={running} onClick={() => void importFile()}>文件导入</Button>
             <Button icon={<TextCursorInput size={16} />} disabled={running} onClick={() => setTextOpen(true)}>文本导入</Button>
             <Button variant="primary" icon={<Play size={16} />} disabled={!canStart} onClick={() => void start()}>开始采集</Button>
+            <Button icon={<Trash2 size={16} />} disabled={running || visibleTargets.length === 0} onClick={() => setClearOpen(true)}>清空列表</Button>
           </>
         }
       />
@@ -134,6 +148,9 @@ export const CollectionPage = () => {
       </div>
       <Dialog open={textOpen} title="文本导入" onClose={() => setTextOpen(false)} footer={<><Button onClick={() => setTextOpen(false)}>取消</Button><Button variant="primary" onClick={importFromText}>导入并去重</Button></>}>
         <label className="field"><span>每行一个蒲公英或小红书达人主页</span><textarea rows={10} value={importText} onChange={(event) => setImportText(event.target.value)} placeholder="https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/..." /></label>
+      </Dialog>
+      <Dialog open={clearOpen} title="确认清空" onClose={() => setClearOpen(false)} footer={<><Button onClick={() => setClearOpen(false)}>取消</Button><Button variant="danger" onClick={() => void clearList()}>清空列表</Button></>}>
+        <p>确定要清空采集列表吗？当前任务、导入目标和已采集快照都会被删除，此操作不可撤销。</p>
       </Dialog>
     </div>
   )

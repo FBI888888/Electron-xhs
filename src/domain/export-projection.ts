@@ -316,11 +316,11 @@ const baseValues = (
   valueOrBlank(data['近60日粉丝增量幅度'])
 ]
 
-export const projectCollectionRows = (
+const projectCollectionMatrix = (
   state: CollectionTaskState,
   settings: CollectionSettings,
   includeIncomplete = false
-): Record<string, unknown>[] => {
+): { headers: string[]; rows: unknown[][] } => {
   const performanceHeaders = getPerformancePlan(settings.performanceFields).flatMap((field) =>
     getPerformanceExportHeaders(field.label)
   )
@@ -328,8 +328,7 @@ export const projectCollectionRows = (
     ? getSplitProfileHeaders(state)
     : [...FANS_PROFILE_HEADERS]
   const headers = [...BASE_HEADERS, ...performanceHeaders, ...FANS_METRIC_HEADERS, ...profileHeaders, '采集时间']
-
-  return state.targets
+  const rows = state.targets
     .filter((target) => includeIncomplete || Boolean(target.snapshot))
     .map((target) => {
       const data = target.snapshot?.data ?? {}
@@ -343,13 +342,33 @@ export const projectCollectionRows = (
             return parseProfileValues(data[source]).find(([entry]) => entry === name)?.[1] ?? ''
           })
         : FANS_PROFILE_HEADERS.map((header) => valueOrBlank(data[header]))
-      const values = [
+      return [
         ...baseValues(target, data),
         ...performanceValues,
         ...metricValues,
         ...profileValues,
         target.collectedAt ? new Date(target.collectedAt).toLocaleString('zh-CN') : ''
       ]
-      return Object.fromEntries(headers.map((header, index) => [header, values[index] ?? '']))
     })
+  return { headers, rows }
+}
+
+export const projectCollectionAoa = (
+  state: CollectionTaskState,
+  settings: CollectionSettings,
+  includeIncomplete = false
+): unknown[][] => {
+  const { headers, rows } = projectCollectionMatrix(state, settings, includeIncomplete)
+  return [headers, ...rows]
+}
+
+export const projectCollectionRows = (
+  state: CollectionTaskState,
+  settings: CollectionSettings,
+  includeIncomplete = false
+): Record<string, unknown>[] => {
+  const { headers, rows } = projectCollectionMatrix(state, settings, includeIncomplete)
+  return rows.map((values) =>
+    Object.fromEntries(headers.map((header, index) => [header, values[index] ?? '']))
+  )
 }

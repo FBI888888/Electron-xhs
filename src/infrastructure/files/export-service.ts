@@ -9,16 +9,17 @@ import type {
   InviteItem,
   LinkConversionItem
 } from '@shared/models'
-import { projectCollectionRows } from '@domain/export-projection'
+import { projectCollectionAoa } from '@domain/export-projection'
 import { err, ok, type Result } from '@shared/result'
 
-const saveWorkbook = async (
+const saveAoa = async (
   title: string,
   defaultPath: string,
-  rows: Record<string, unknown>[],
+  aoa: unknown[][],
   sheetName: string,
   destination?: string
 ): Promise<Result<string | null>> => {
+  if (aoa.length <= 1) return err('INVALID_INPUT', '没有可导出的数据')
   let filePath = destination
   if (!filePath) {
     const selection = await dialog.showSaveDialog({
@@ -34,13 +35,32 @@ const saveWorkbook = async (
   try {
     await mkdir(dirname(filePath), { recursive: true })
     const workbook = XLSX.utils.book_new()
-    const sheet = XLSX.utils.json_to_sheet(rows)
+    const sheet = XLSX.utils.aoa_to_sheet(aoa)
     XLSX.utils.book_append_sheet(workbook, sheet, sheetName)
     XLSX.writeFile(workbook, filePath)
     return ok(filePath)
   } catch (error) {
     return err('INTERNAL', error instanceof Error ? error.message : '导出失败')
   }
+}
+
+const saveWorkbook = async (
+  title: string,
+  defaultPath: string,
+  rows: Record<string, unknown>[],
+  sheetName: string,
+  destination?: string,
+  header?: string[]
+): Promise<Result<string | null>> => {
+  if (rows.length === 0) return err('INVALID_INPUT', '没有可导出的数据')
+  const keys = header ?? Object.keys(rows[0] ?? {})
+  return saveAoa(
+    title,
+    defaultPath,
+    [keys, ...rows.map((row) => keys.map((key) => row[key] ?? ''))],
+    sheetName,
+    destination
+  )
 }
 
 const collectionDestination = (settings: CollectionSettings): string | undefined => {
@@ -74,11 +94,10 @@ export class ExportService {
     settings: CollectionSettings,
     includeIncomplete = false
   ): Promise<Result<string | null>> {
-    const rows = projectCollectionRows(state, settings, includeIncomplete)
-    return saveWorkbook(
+    return saveAoa(
       '导出采集快照',
       settings.output.filename || 'collected_data.xlsx',
-      rows,
+      projectCollectionAoa(state, settings, includeIncomplete),
       '采集数据',
       collectionDestination(settings)
     )
@@ -89,7 +108,9 @@ export class ExportService {
       '导出链接转换数据',
       'link_convert.xlsx',
       items.map((item) => ({ 状态: linkStatusLabel[item.status], 短链接: item.shortUrl, 长链接: item.longUrl, 信息: item.message ?? '' })),
-      '链接转换'
+      '链接转换',
+      undefined,
+      ['状态', '短链接', '长链接', '信息']
     )
   }
 
@@ -113,7 +134,24 @@ export class ExportService {
         图文报价: item.picturePrice ?? 0,
         视频报价: item.videoPrice ?? 0
       })),
-      '达人列表'
+      '达人列表',
+      undefined,
+      [
+        '蒲公英主页',
+        '小红书主页',
+        '达人昵称',
+        '归属地',
+        '个人标签',
+        '内容标签',
+        '性别',
+        '粉丝数',
+        '粉丝数-万',
+        '阅读中位数(合作)',
+        '互动中位数(合作)',
+        '外溢进店中位数',
+        '图文报价',
+        '视频报价'
+      ]
     )
   }
 
@@ -132,7 +170,9 @@ export class ExportService {
         邀约时间: item.invitedAt ?? '',
         结果信息: item.message ?? ''
       })),
-      '邀约数据'
+      '邀约数据',
+      undefined,
+      ['邀约状态', '账号昵称', '主页url', '合作类型', '产品名称', '合作内容', '联系方式', '邀约时间', '结果信息']
     )
   }
 
@@ -150,7 +190,9 @@ export class ExportService {
           联系方式: '示例联系方式：微信/手机号'
         }
       ],
-      '模板'
+      '模板',
+      undefined,
+      ['账号昵称', '主页url', '合作类型', '产品名称', '合作内容', '联系方式']
     )
   }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_SETTINGS } from './migration'
-import { getPerformanceExportHeaders, projectCollectionRows } from './export-projection'
+import { getPerformanceExportHeaders, projectCollectionAoa, projectCollectionRows } from './export-projection'
 import type { CollectionTaskState } from '@shared/models'
 
 const state: CollectionTaskState = {
@@ -63,5 +63,20 @@ describe('legacy-compatible export projection', () => {
     expect(Object.prototype.hasOwnProperty.call(row, '百赞笔记占比')).toBe(true)
     expect(Object.prototype.hasOwnProperty.call(row, '近90天百赞笔记占比')).toBe(true)
     expect(Object.prototype.hasOwnProperty.call(row, '近60日粉丝增量')).toBe(true)
+  })
+
+  it('always writes a header row and keeps nickname in the correct AOA column', () => {
+    const settings = { ...DEFAULT_SETTINGS, performanceFields: ['daily.all.30d'], splitFansProfile: true }
+    const aoa = projectCollectionAoa(state, settings)
+    const headers = aoa[0] as string[]
+    expect(headers[0]).toBe('博主主页')
+    expect(headers).toContain('昵称')
+    expect(aoa).toHaveLength(2)
+    expect(aoa[1]?.[headers.indexOf('昵称')]).toBe('测试达人')
+    expect(aoa[1]?.[headers.indexOf('达人 ID')]).toBe('abc123')
+
+    const empty = projectCollectionAoa({ ...state, targets: [] }, settings)
+    expect(empty).toHaveLength(1)
+    expect(empty[0]).toContain('昵称')
   })
 })

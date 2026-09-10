@@ -45,6 +45,7 @@ const desktop: DesktopApi = {
     pause: () => ipcRenderer.invoke(IPC.collectionPause),
     resume: () => ipcRenderer.invoke(IPC.collectionResume),
     stop: () => ipcRenderer.invoke(IPC.collectionStop),
+    clear: () => ipcRenderer.invoke(IPC.collectionClear),
     getState: () => ipcRenderer.invoke(IPC.collectionState),
     export: (includeIncomplete = false) => ipcRenderer.invoke(IPC.collectionExport, includeIncomplete),
     onEvent: (listener) => on<CollectionEvent>(IPC.collectionEvent, listener)
