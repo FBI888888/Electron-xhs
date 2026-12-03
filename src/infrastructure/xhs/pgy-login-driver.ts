@@ -14,7 +14,7 @@ const wait = (milliseconds: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, milliseconds))
 
 const cookieHeader = async (targetSession: Electron.Session): Promise<string> => {
-  const cookies = await targetSession.cookies.get({ domain: '.xiaohongshu.com' })
+  const cookies = await targetSession.cookies.get({ url: 'https://pgy.xiaohongshu.com' })
   return cookies
     .filter((cookie) => cookie.name)
     .map((cookie) => `${cookie.name}=${cookie.value}`)
@@ -186,6 +186,7 @@ export class PgyLoginDriver {
 
     return new Promise((resolve) => {
       let settled = false
+      let pendingCookies = ''
       let timeout: NodeJS.Timeout | null = null
       const finish = (result: Result<PgyLoginResult>): void => {
         if (settled) return
@@ -196,6 +197,15 @@ export class PgyLoginDriver {
         if (this.automationWindow === window) this.automationWindow = null
         resolve(result)
       }
+
+      loginSession.webRequest.onBeforeSendHeaders(
+        { urls: ['https://pgy.xiaohongshu.com/api/solar/user/info*'] },
+        (details, callback) => {
+          const cookies = details.requestHeaders.Cookie ?? details.requestHeaders.cookie
+          if (!settled && typeof cookies === 'string') pendingCookies = cookies
+          callback({ requestHeaders: details.requestHeaders })
+        }
+      )
 
       window.on('closed', () => {
         if (!settled) finish(err('CANCELLED', '登录窗口已关闭'))
@@ -212,60 +222,128 @@ export class PgyLoginDriver {
       void (async () => {
         try {
           await window.loadURL('https://pgy.xiaohongshu.com/')
-          await wait(2000)
           onProgress('submitting', '正在填写账号密码')
 
           const credentials = JSON.stringify({ email, password })
           const automated = (await window.webContents.executeJavaScript(`
             (async function(credentials) {
               const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-              const textButton = (text) => [...document.querySelectorAll('button,[role="button"],div')]
-                .find((node) => node.textContent?.trim() === text);
-              const clickFirst = (selectors, text) => {
-                const target = selectors.map((selector) => document.querySelector(selector)).find(Boolean)
-                  || (text ? textButton(text) : null);
-                if (!target) return false;
-                target.click();
-                return true;
-              };
-              clickFirst(['button.login-btn', '[class*="login-btn"]'], '登录');
-              await wait(1200);
-              clickFirst(['[class*="login-tab"]', '[class*="account-login"]'], '账号登录');
-              await wait(800);
-              const emailInput = document.querySelector('input[name="email"], input[type="email"]');
-              const passwordInput = document.querySelector('input[name="password"], input[type="password"]');
-              if (!emailInput || !passwordInput) return false;
+              const compactText = (node) => (node?.textContent || '').replace(/\\s+/g, '');
+              const isVisible = (node) => Boolean(node && node.offsetParent !== null);
+
+              // Wait for login entry button or already-mounted email input
+              let openBtn = null;
+              for (let i = 0; i < 20; i++) {
+                if (document.querySelector('input[name="email"]')) break;
+                openBtn = document.querySelector('button.login-btn, .login-btn')
+                  || [...document.querySelectorAll('button, [role="button"], div, span')]
+                    .find((node) => isVisible(node) && node.children.length === 0 && ['登录', '账号登录'].includes(compactText(node)));
+                if (openBtn) break;
+                await wait(300);
+              }
+              if (openBtn && !document.querySelector('input[name="email"]')) {
+                openBtn.click();
+              }
+
+              // Wait for login modal DOM to mount
+              let emailEl = null;
+              for (let i = 0; i < 20; i++) {
+                emailEl = document.querySelector('input[name="email"], input[type="email"]');
+                if (emailEl) break;
+                await wait(250);
+              }
+              if (!emailEl) return false;
+
+              // Scope lookups to the login modal portal container so we don't hit homepage hero buttons
+              let root = emailEl;
+              let bestModal = null;
+              for (let i = 0; i < 16 && root.parentElement && root.parentElement !== document.body; i++) {
+                root = root.parentElement;
+                if (/modal|dialog|popup|login|beer/i.test(String(root.className || ''))) {
+                  bestModal = root;
+                }
+              }
+              if (root.id === 'app' || root.id === 'root' || root.querySelector('header, nav')) {
+                root = bestModal || emailEl.closest('form') || document;
+              }
+
+              // Switch to account/email login tab inside the modal if email input is still hidden
+              if (!isVisible(emailEl)) {
+                const tabCandidates = [...root.querySelectorAll('div, span, li, button, a')]
+                  .filter((node) => isVisible(node) && node.children.length === 0 && /^(账号登录|邮箱登录|密码登录|账号密码登录)$/.test(compactText(node)));
+                for (const tab of tabCandidates) {
+                  tab.click();
+                  await wait(400);
+                  emailEl = document.querySelector('input[name="email"], input[type="email"]');
+                  if (isVisible(emailEl)) break;
+                }
+              }
+
+              const passwordEl = root.querySelector('input[name="password"], input[type="password"]')
+                || document.querySelector('input[name="password"], input[type="password"]');
+              if (!isVisible(emailEl) || !isVisible(passwordEl)) return false;
+
               const setValue = (input, value) => {
+                input.focus();
                 const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
                 setter?.call(input, value);
                 input.dispatchEvent(new Event('input', { bubbles: true }));
                 input.dispatchEvent(new Event('change', { bubbles: true }));
+                input.blur();
               };
-              setValue(emailInput, credentials.email);
-              setValue(passwordInput, credentials.password);
-              await wait(300);
-              return clickFirst(['.beer-login-btn', 'button[type="submit"]'], '登录');
+              setValue(emailEl, credentials.email);
+              await wait(150);
+              setValue(passwordEl, credentials.password);
+              await wait(200);
+
+              // Check privacy agreement checkbox inside the modal if present and unchecked
+              const checkboxes = [...root.querySelectorAll('input[type="checkbox"]')]
+                .filter((cb) => isVisible(cb) || isVisible(cb.parentElement));
+              for (const checkbox of checkboxes) {
+                if (!checkbox.checked) checkbox.click();
+              }
+              await wait(200);
+
+              const submitBtn = [...root.querySelectorAll('button, .beer-login-btn, [class*="login-btn"]')]
+                .find((node) => isVisible(node) && compactText(node) === '登录')
+                || [...root.querySelectorAll('.beer-login-btn, button[type="submit"]')].find(isVisible);
+              if (!submitBtn) return false;
+              submitBtn.click();
+              return true;
             })(${credentials});
           `)) as boolean
 
-          window.show()
-          window.focus()
-          if (!automated) {
-            onProgress('waiting', '页面结构已变化，请在打开的窗口中手动完成登录')
-          } else {
-            onProgress('waiting', '登录已提交，请在窗口中完成验证（如验证码）')
+          let shown = false
+          const showWindow = (message: string): void => {
+            if (!shown && !window.isDestroyed()) {
+              shown = true
+              window.show()
+              window.focus()
+            }
+            onProgress('waiting', message)
           }
 
+          if (!automated) {
+            showWindow('页面结构已变化，请在打开的窗口中手动完成登录')
+          } else {
+            onProgress('verifying', '正在验证登录状态')
+          }
+
+          const submittedAt = Date.now()
           while (!settled) {
-            const cookies = await cookieHeader(loginSession)
+            const cookies = pendingCookies || (await cookieHeader(loginSession))
             if (cookies.length > 50) {
               const checked = await checkPgyAccount(cookies)
               if (checked.ok) {
                 finish(ok({ cookies, nickname: checked.data.nickname }))
                 return
               }
+              pendingCookies = ''
             }
-            await wait(1000)
+            if (automated && !shown && Date.now() - submittedAt >= 3000) {
+              showWindow('登录已提交，请在窗口中完成验证（如验证码）')
+            }
+            await wait(shown ? 1000 : 500)
           }
         } catch (error) {
           finish(err('INTERNAL', error instanceof Error ? error.message : '自动登录异常'))

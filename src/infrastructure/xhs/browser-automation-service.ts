@@ -10,11 +10,18 @@ import type {
 import { err, ok, type Result } from '@shared/result'
 import { extractBaseProfileUrl, extractProfileUserId } from '@domain/profile-url'
 import type { CookieRepository } from '../persistence/cookie-repository'
+import { buildSignedReplayHeaders } from './pgy-sign'
 
 interface CapturedRequest {
+  requestId?: number
   url: string
   body: Record<string, unknown>
   headers: Record<string, string | string[]>
+}
+
+interface JsonHttpResponse<T> {
+  statusCode: number
+  payload: T
 }
 
 const cookieHeader = async (partition: Electron.Session, domain: string): Promise<string> => {
@@ -36,19 +43,18 @@ const setCookieHeader = async (
   }
 }
 
-const sanitizeReplayHeaders = (
-  headers: Record<string, string | string[]>,
-  body?: string
-): Record<string, string | string[]> => {
-  const sanitized = Object.fromEntries(
-    Object.entries(headers).filter(([name]) => {
-      const normalized = name.toLowerCase()
-      return !name.startsWith(':') && !['host', 'content-length', 'accept-encoding'].includes(normalized)
-    })
-  )
-  sanitized['accept-encoding'] = 'identity'
-  if (body !== undefined) sanitized['content-length'] = String(Buffer.byteLength(body))
-  return sanitized
+const formatResponseFailure = (
+  fallback: string,
+  statusCode: number,
+  payload: Record<string, any>
+): string => {
+  const rawMessage = String(payload.msg ?? payload.data?.hint ?? '').trim()
+  if (rawMessage) return rawMessage
+  const details = [
+    statusCode && statusCode !== 200 ? `HTTP ${statusCode}` : '',
+    payload.code !== undefined && payload.code !== null ? `code=${payload.code}` : ''
+  ].filter(Boolean)
+  return details.length > 0 ? `${fallback}（${details.join(', ')}）` : fallback
 }
 
 const requestJson = <T>(
@@ -56,7 +62,7 @@ const requestJson = <T>(
   method: 'GET' | 'POST',
   headers: Record<string, string | string[]>,
   body?: string
-): Promise<Result<T>> =>
+): Promise<Result<JsonHttpResponse<T>>> =>
   new Promise((resolve) => {
     const request = https.request(
       {
@@ -67,13 +73,23 @@ const requestJson = <T>(
         timeout: 15000
       },
       (response) => {
-        let raw = ''
-        response.on('data', (chunk) => (raw += chunk))
+        const chunks: Buffer[] = []
+        response.on('data', (chunk) =>
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+        )
         response.on('end', () => {
+          const statusCode = response.statusCode ?? 0
+          const raw = Buffer.concat(chunks).toString('utf8')
           try {
-            resolve(ok(JSON.parse(raw) as T))
+            resolve(ok({ statusCode, payload: JSON.parse(raw) as T }))
           } catch (error) {
-            resolve(err('INVALID_RESPONSE', error instanceof Error ? error.message : '响应解析失败'))
+            const detail = statusCode && statusCode !== 200 ? `（HTTP ${statusCode}）` : ''
+            resolve(
+              err(
+                'INVALID_RESPONSE',
+                `${error instanceof Error ? error.message : '响应解析失败'}${detail}`
+              )
+            )
           }
         })
       }
@@ -241,6 +257,7 @@ export class BrowserAutomationService {
         if (details.method === 'POST' && bytes) {
           try {
             this.capturedBloggerRequest = {
+              requestId: details.id,
               url: details.url,
               body: JSON.parse(bytes.toString('utf8')) as Record<string, unknown>,
               headers: {}
@@ -255,8 +272,12 @@ export class BrowserAutomationService {
     browserSession.webRequest.onBeforeSendHeaders(
       { urls: ['https://pgy.xiaohongshu.com/api/solar/cooperator/blogger/v2*'] },
       (details, callback) => {
-        if (this.capturedBloggerRequest && details.method === 'POST') {
-          this.capturedBloggerRequest.headers = details.requestHeaders
+        if (
+          this.capturedBloggerRequest &&
+          details.method === 'POST' &&
+          this.capturedBloggerRequest.requestId === details.id
+        ) {
+          this.capturedBloggerRequest.headers = { ...details.requestHeaders }
           onCaptured()
         }
         callback({ requestHeaders: details.requestHeaders })
@@ -283,7 +304,11 @@ export class BrowserAutomationService {
     const captured = this.capturedBloggerRequest
     if (!captured) return err('CONFLICT', '请先在博主广场完成一次筛选，以捕获查询条件')
     const body = JSON.stringify({ ...captured.body, pageNum: page })
-    const headers = sanitizeReplayHeaders(captured.headers, body)
+    const headers = buildSignedReplayHeaders({
+      url: captured.url,
+      capturedHeaders: captured.headers,
+      body
+    })
     const response = await requestJson<Record<string, any>>(
       new URL(captured.url),
       'POST',
@@ -291,10 +316,27 @@ export class BrowserAutomationService {
       body
     )
     if (!response.ok) return response
-    if (response.data.success !== true || response.data.code !== 0) {
-      return err('INVALID_RESPONSE', String(response.data.msg ?? '达人列表获取失败'))
+    const { statusCode, payload } = response.data
+    if (payload.success !== true || payload.code !== 0) {
+      const message = formatResponseFailure('达人列表获取失败', statusCode, payload)
+      const normalized = message.toLowerCase()
+      if (
+        statusCode === 401 ||
+        statusCode === 403 ||
+        payload.code === 401 ||
+        payload.code === 403 ||
+        payload.code === -100 ||
+        normalized.includes('登录') ||
+        normalized.includes('cookie')
+      ) {
+        return err('AUTH_EXPIRED', message)
+      }
+      if (statusCode === 429 || payload.code === 300013) {
+        return err('RATE_LIMITED', message, { retryable: true })
+      }
+      return err('INVALID_RESPONSE', message)
     }
-    const rawItems = Array.isArray(response.data.data?.kols) ? response.data.data.kols : []
+    const rawItems = Array.isArray(payload.data?.kols) ? payload.data.kols : []
     const items = rawItems.map((raw: Record<string, any>) => ({
       userId: String(raw.userId ?? raw.kolId ?? raw.id ?? ''),
       name: String(raw.name ?? raw.nickName ?? ''),
@@ -305,7 +347,7 @@ export class BrowserAutomationService {
       videoPrice: Number(raw.videoPrice ?? 0),
       raw
     }))
-    return ok({ items, total: Number(response.data.data?.total ?? items.length) })
+    return ok({ items, total: Number(payload.data?.total ?? items.length) })
   }
 
   closeBloggerBrowser(): Result<void> {
@@ -358,6 +400,7 @@ export class BrowserAutomationService {
         if (details.method === 'POST' && bytes) {
           try {
             this.capturedInviteRequest = {
+              requestId: details.id,
               url: details.url,
               body: JSON.parse(bytes.toString('utf8')) as Record<string, unknown>,
               headers: {}
@@ -372,8 +415,12 @@ export class BrowserAutomationService {
     inviteSession.webRequest.onBeforeSendHeaders(
       { urls: ['https://pgy.xiaohongshu.com/api/solar/invite/initiate_invite*'] },
       (details, callback) => {
-        if (this.capturedInviteRequest && details.method === 'POST') {
-          this.capturedInviteRequest.headers = details.requestHeaders
+        if (
+          this.capturedInviteRequest &&
+          details.method === 'POST' &&
+          this.capturedInviteRequest.requestId === details.id
+        ) {
+          this.capturedInviteRequest.headers = { ...details.requestHeaders }
           onCaptured()
         }
         callback({ requestHeaders: details.requestHeaders })
@@ -421,14 +468,19 @@ export class BrowserAutomationService {
       inviteContent: item.content,
       contactInfo: item.contact
     })
-    const headers = sanitizeReplayHeaders(captured.headers, body)
-    headers.cookie = account.cookies
+    const headers = buildSignedReplayHeaders({
+      url: captured.url,
+      capturedHeaders: captured.headers,
+      body,
+      cookieOverride: account.cookies
+    })
     const response = await requestJson<Record<string, any>>(new URL(captured.url), 'POST', headers, body)
     if (!response.ok) return response
-    const success = response.data.success === true && response.data.code === 0 && response.data.data?.inviteSucceed === true
+    const { statusCode, payload } = response.data
+    const success = payload.success === true && payload.code === 0 && payload.data?.inviteSucceed === true
     const message = success
       ? '邀约成功'
-      : String(response.data.msg ?? response.data.data?.hint ?? '邀约失败')
+      : formatResponseFailure('邀约失败', statusCode, payload)
     const updated: InviteItem = {
       ...item,
       status: success ? 'success' : 'failed',
@@ -438,14 +490,19 @@ export class BrowserAutomationService {
     if (success) return ok(updated)
     const normalized = message.toLowerCase()
     if (
-      response.data.code === 401 ||
-      response.data.code === 403 ||
-      response.data.code === -100 ||
+      statusCode === 401 ||
+      statusCode === 403 ||
+      payload.code === 401 ||
+      payload.code === 403 ||
+      payload.code === -100 ||
       normalized.includes('登录') ||
       normalized.includes('cookie')
     ) {
       return err('AUTH_EXPIRED', message)
     }
-    return err(response.data.code === 300013 ? 'RATE_LIMITED' : 'INVALID_RESPONSE', message)
+    return err(
+      statusCode === 429 || payload.code === 300013 ? 'RATE_LIMITED' : 'INVALID_RESPONSE',
+      message
+    )
   }
 }
