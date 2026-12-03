@@ -30,6 +30,9 @@ const state: CollectionTaskState = {
         data: {
           name: '测试达人',
           fansCount: 12345,
+          商业笔记数: 0,
+          近30天直播场次: 0,
+          下一健康等级: 0,
           '粉丝画像-性别分布': '男10.00%，女90.00%',
           '数据表现-日常笔记-图文+视频-近30天-全流量-笔记数': 8
         }
@@ -63,6 +66,9 @@ describe('legacy-compatible export projection', () => {
     expect(Object.prototype.hasOwnProperty.call(row, '百赞笔记占比')).toBe(true)
     expect(Object.prototype.hasOwnProperty.call(row, '近90天百赞笔记占比')).toBe(true)
     expect(Object.prototype.hasOwnProperty.call(row, '近60日粉丝增量')).toBe(true)
+    expect(row?.['商业笔记数']).toBe(0)
+    expect(row?.['近30天直播场次']).toBe(0)
+    expect(row?.['下一健康等级']).toBe(0)
   })
 
   it('always writes a header row and keeps nickname in the correct AOA column', () => {

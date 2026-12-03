@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Download, ExternalLink, FileInput, FileOutput, Pause, Play, Plus, Square } from 'lucide-react'
 import type { InviteItem } from '@shared/models'
+import { extractProfileUserId } from '@domain/profile-url'
 import { Button } from '@renderer/components/Button'
 import { EmptyState } from '@renderer/components/EmptyState'
 import { PageHeader } from '@renderer/components/PageHeader'
@@ -12,7 +13,10 @@ export const InvitesPage = () => {
   const accounts = useAppStore((state) => state.accounts).filter((account) => account.status === 'active')
   const setAccounts = useAppStore((state) => state.setAccounts)
   const pushToast = useToastStore((state) => state.push)
-  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
+  const [selectedAccountId, setSelectedAccountId] = useState('')
+  const accountId = accounts.some((account) => account.id === selectedAccountId)
+    ? selectedAccountId
+    : (accounts[0]?.id ?? '')
   const [profileUrl, setProfileUrl] = useState('')
   const [captured, setCaptured] = useState(false)
   const [items, setItems] = useState<InviteItem[]>([])
@@ -20,31 +24,54 @@ export const InvitesPage = () => {
   const [paused, setPaused] = useState(false)
   const stopRef = useRef(false)
   const pausedRef = useRef(false)
+  const itemsRef = useRef(items)
 
-  useEffect(
-    () =>
-      window.desktop.invites.onRequestCaptured(() => {
-        setCaptured(true)
-        setItems((current) =>
-          current.map((item, index) =>
-            index === 0
-              ? {
-                  ...item,
-                  status: 'success',
-                  message: '手动邀约已完成',
-                  invitedAt: new Date().toISOString()
-                }
-              : item
-          )
+  useEffect(() => {
+    itemsRef.current = items
+  }, [items])
+
+  useEffect(() => {
+    const unsubscribe = window.desktop.invites.onRequestCaptured((capturedKolId) => {
+      setCaptured(true)
+      setItems((current) => {
+        const matchedIndex = capturedKolId
+          ? current.findIndex((item) => extractProfileUserId(item.profileUrl) === capturedKolId)
+          : -1
+        const fallbackIndex = current.findIndex((item) => item.status !== 'success')
+        const targetIndex = matchedIndex >= 0 ? matchedIndex : fallbackIndex
+        if (targetIndex < 0) return current
+        return current.map((item, index) =>
+          index === targetIndex
+            ? {
+                ...item,
+                status: 'success',
+                message: '手动邀约已完成',
+                invitedAt: new Date().toISOString()
+              }
+            : item
         )
-        pushToast({
-          kind: 'success',
-          title: '邀约模板已捕获',
-          message: '后续邀约将复用本次填写的模板字段'
-        })
-      }),
-    [pushToast]
-  )
+      })
+      pushToast({
+        kind: 'success',
+        title: '邀约模板已捕获',
+        message: '后续邀约将复用本次填写的模板字段'
+      })
+    })
+    return () => {
+      stopRef.current = true
+      pausedRef.current = false
+      unsubscribe()
+      void window.desktop.invites.closeBrowser()
+    }
+  }, [pushToast])
+
+  const selectAccount = async (nextAccountId: string): Promise<void> => {
+    stopRef.current = true
+    pausedRef.current = false
+    await window.desktop.invites.closeBrowser()
+    setCaptured(false)
+    setSelectedAccountId(nextAccountId)
+  }
 
   const add = () => {
     if (!profileUrl.trim()) return
@@ -76,14 +103,14 @@ export const InvitesPage = () => {
   }
 
   const openTemplate = async () => {
-    const first = items[0]
-    if (!accountId || !first) return
-    const result = await window.desktop.invites.openBrowser(accountId, first.profileUrl)
+    const target = items.find((item) => item.status !== 'success') ?? items[0]
+    if (!accountId || !target) return
+    const result = await window.desktop.invites.openBrowser(accountId, target.profileUrl)
     if (!result.ok) {
       pushToast({ kind: 'error', title: '无法打开邀约窗口', message: result.error.message })
       return
     }
-    pushToast({ kind: 'info', title: '邀约窗口已打开', message: '请手动完成首条邀约以捕获请求模板' })
+    pushToast({ kind: 'info', title: '邀约窗口已打开', message: '请手动完成一次邀约以捕获请求模板' })
   }
 
   const exportItems = async (): Promise<void> => {
@@ -102,12 +129,15 @@ export const InvitesPage = () => {
     setPaused(false)
     stopRef.current = false
     pausedRef.current = false
-    for (const item of items.filter((entry) => entry.status !== 'success')) {
+    const pendingIds = itemsRef.current.filter((entry) => entry.status !== 'success').map((entry) => entry.id)
+    for (const itemId of pendingIds) {
       if (stopRef.current) break
       while (pausedRef.current && !stopRef.current) {
         await new Promise((resolve) => window.setTimeout(resolve, 100))
       }
       if (stopRef.current) break
+      const item = itemsRef.current.find((entry) => entry.id === itemId)
+      if (!item || item.status === 'success') continue
       const requestItem = {
         ...item,
         accountNickname: selectedAccount?.nickname || selectedAccount?.remark || item.accountNickname
@@ -193,7 +223,7 @@ export const InvitesPage = () => {
 
   return (
     <div className="page">
-      <PageHeader title="达人邀约" description="先手动完成一次邀约以捕获模板，再按列表批量发送。" actions={<><Button icon={<FileInput size={16} />} disabled={running} onClick={() => void importItems()}>导入Excel</Button><Button icon={<FileOutput size={16} />} disabled={running} onClick={() => void exportTemplate()}>导出模板</Button><select className="compact-select" value={accountId} onChange={(event) => setAccountId(event.target.value)}><option value="">选择账号</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.remark || account.nickname}</option>)}</select><Button icon={<ExternalLink size={16} />} disabled={!accountId || items.length === 0} onClick={() => void openTemplate()}>首条邀约</Button><Button variant="primary" icon={<Play size={16} />} disabled={!captured || running || items.length === 0} onClick={() => void start()}>批量开始</Button>{running && <Button icon={paused ? <Play size={16} /> : <Pause size={16} />} onClick={togglePause}>{paused ? '继续' : '暂停'}</Button>}{running && <Button variant="danger" icon={<Square size={16} />} onClick={() => { stopRef.current = true }}>停止</Button>}<Button icon={<Download size={16} />} disabled={items.length === 0} onClick={() => void exportItems()}>导出</Button></>} />
+      <PageHeader title="达人邀约" description="先手动完成一次邀约以捕获模板，再按列表批量发送。" actions={<><Button icon={<FileInput size={16} />} disabled={running} onClick={() => void importItems()}>导入Excel</Button><Button icon={<FileOutput size={16} />} disabled={running} onClick={() => void exportTemplate()}>导出模板</Button><select className="compact-select" value={accountId} onChange={(event) => void selectAccount(event.target.value)}><option value="">选择账号</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.remark || account.nickname}</option>)}</select><Button icon={<ExternalLink size={16} />} disabled={!accountId || items.length === 0} onClick={() => void openTemplate()}>首条邀约</Button><Button variant="primary" icon={<Play size={16} />} disabled={!captured || running || items.length === 0} onClick={() => void start()}>批量开始</Button>{running && <Button icon={paused ? <Play size={16} /> : <Pause size={16} />} onClick={togglePause}>{paused ? '继续' : '暂停'}</Button>}{running && <Button variant="danger" icon={<Square size={16} />} onClick={() => { stopRef.current = true; pausedRef.current = false }}>停止</Button>}<Button icon={<Download size={16} />} disabled={items.length === 0} onClick={() => void exportItems()}>导出</Button></>} />
       <div className="page-content invites-layout">
         <section className="invite-add"><input value={profileUrl} onChange={(event) => setProfileUrl(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && add()} placeholder="粘贴蒲公英达人详情页" /><Button variant="primary" icon={<Plus size={16} />} onClick={add}>添加达人</Button><span className={captured ? 'capture-state capture-state--ready' : 'capture-state'}>{captured ? '模板已就绪' : '等待首条邀约'}</span></section>
         <section className="table-panel">

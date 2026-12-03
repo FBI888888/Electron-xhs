@@ -50,15 +50,30 @@ function verifyClientSignature(data, signature) {
 
 // ==================== 机器码生成 ====================
 
+function queryWinHardwareId(wmicCommand, cimClass, cimProperty) {
+    try {
+        const output = execSync(wmicCommand, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] });
+        const lines = output.trim().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        if (lines.length >= 2 && lines[1]) {
+            return lines[1];
+        }
+    } catch (e) {}
+    try {
+        const psCommand = `powershell -NoProfile -NonInteractive -Command "(Get-CimInstance ${cimClass} | Select-Object -First 1 -ExpandProperty ${cimProperty})"`;
+        const output = execSync(psCommand, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 });
+        return output.trim();
+    } catch (e) {
+        return '';
+    }
+}
+
 /**
  * 获取CPU信息
  */
 function getCpuId() {
     try {
         if (process.platform === 'win32') {
-            const output = execSync('wmic cpu get processorid', { encoding: 'utf-8' });
-            const lines = output.trim().split('\n');
-            return lines[1]?.trim() || '';
+            return queryWinHardwareId('wmic cpu get processorid', 'Win32_Processor', 'ProcessorId');
         } else if (process.platform === 'darwin') {
             try {
                 const output = execSync('/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice', { encoding: 'utf-8' });
@@ -84,9 +99,7 @@ function getCpuId() {
 function getMotherboardSerial() {
     try {
         if (process.platform === 'win32') {
-            const output = execSync('wmic baseboard get serialnumber', { encoding: 'utf-8' });
-            const lines = output.trim().split('\n');
-            return lines[1]?.trim() || '';
+            return queryWinHardwareId('wmic baseboard get serialnumber', 'Win32_BaseBoard', 'SerialNumber');
         }
     } catch (e) {
         return '';
@@ -100,9 +113,7 @@ function getMotherboardSerial() {
 function getDiskSerial() {
     try {
         if (process.platform === 'win32') {
-            const output = execSync('wmic diskdrive get serialnumber', { encoding: 'utf-8' });
-            const lines = output.trim().split('\n');
-            return lines[1]?.trim() || '';
+            return queryWinHardwareId('wmic diskdrive get serialnumber', 'Win32_DiskDrive', 'SerialNumber');
         } else if (process.platform === 'darwin') {
             try {
                 const output = execSync('/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice', { encoding: 'utf-8' });
@@ -223,9 +234,17 @@ function generateMachineCode() {
         const motherboard = getMotherboardSerial();
         const disk = getDiskSerial();
 
-        rawData = [cpuId, motherboard, disk, platform]
-            .filter(Boolean)
-            .join('|');
+        const hwParts = [cpuId, motherboard, disk].filter(Boolean);
+        if (hwParts.length > 0) {
+            rawData = [...hwParts, platform].join('|');
+        } else {
+            let stableId = loadDeviceId();
+            if (!stableId) {
+                stableId = crypto.randomUUID();
+                saveDeviceId(stableId);
+            }
+            rawData = [stableId, platform].join('|');
+        }
     }
      
     // 生成哈希作为机器码
@@ -380,9 +399,10 @@ function sendRequest(path, data) {
         const client = AUTH_SERVER.protocol === 'https' ? https : http;
         
         const req = client.request(options, (res) => {
-            let body = '';
-            res.on('data', chunk => body += chunk);
+            const chunks = [];
+            res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
             res.on('end', () => {
+                const body = Buffer.concat(chunks).toString('utf8');
                 try {
                     const result = JSON.parse(body);
 

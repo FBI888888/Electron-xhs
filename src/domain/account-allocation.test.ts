@@ -27,8 +27,8 @@ describe('account allocation', () => {
     expect(result?.nextIndex).toBe(0)
   })
 
-  it('resets the daily count on a new day', () => {
-    const result = allocateAccount([account('a', 99)], 0, 2, new Date('2026-07-20T12:00:00.000Z'))
+  it('resets the daily count on a new local day', () => {
+    const result = allocateAccount([account('a', 99)], 0, 2, new Date(2026, 6, 20, 0, 30, 0))
     expect(result?.account.todayUseCount).toBe(1)
     expect(result?.account.lastUseDate).toBe('2026-07-20')
   })

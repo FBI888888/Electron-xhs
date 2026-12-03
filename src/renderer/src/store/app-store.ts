@@ -3,6 +3,7 @@ import type {
   AccountView,
   AppInfo,
   CollectionSettings,
+  CollectionTarget,
   CollectionTaskState,
   LicenseInfo
 } from '@shared/models'
@@ -18,13 +19,15 @@ interface AppState {
   accounts: AccountView[]
   settings: CollectionSettings
   task: CollectionTaskState
+  draftTargets: CollectionTarget[]
   initialize: () => Promise<void>
   setLicense: (license: LicenseInfo | null, error?: string) => void
   setAccounts: (accounts: AccountView[]) => void
   reloadAccounts: () => Promise<boolean>
   setSettings: (settings: CollectionSettings) => void
-  persistSettings: (settings: CollectionSettings) => Promise<boolean>
+  persistSettings: (settings: CollectionSettings) => Promise<{ ok: boolean; error?: string }>
   setTask: (task: CollectionTaskState) => void
+  setDraftTargets: (targets: CollectionTarget[]) => void
 }
 
 export const useAppStore = create<AppState>((set) => ({
@@ -36,6 +39,7 @@ export const useAppStore = create<AppState>((set) => ({
   accounts: [],
   settings: DEFAULT_SETTINGS,
   task: createIdleTaskState(),
+  draftTargets: [],
 
   initialize: async () => {
     set({ loading: true })
@@ -69,11 +73,12 @@ export const useAppStore = create<AppState>((set) => ({
   setSettings: (settings) => set({ settings }),
   persistSettings: async (settings) => {
     const result = await window.desktop.settings.save(settings)
-    if (!result.ok) return false
+    if (!result.ok) return { ok: false, error: result.error.message }
     set({ settings: result.data })
-    return true
+    return { ok: true }
   },
-  setTask: (task) => set({ task })
+  setTask: (task) => set({ task }),
+  setDraftTargets: (draftTargets) => set({ draftTargets })
 }))
 
 interface ToastMessage {

@@ -138,7 +138,8 @@ const FANS_PROFILE_HEADERS = [
   '粉丝画像-用户兴趣'
 ] as const
 
-const valueOrBlank = (value: unknown): unknown => value || ''
+const valueOrBlank = (value: unknown): unknown =>
+  value === undefined || value === null ? '' : value
 
 const formatWanW = (value: unknown): string => {
   if (value === '' || value === null || value === undefined) return ''

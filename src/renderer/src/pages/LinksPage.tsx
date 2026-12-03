@@ -20,10 +20,14 @@ export const LinksPage = () => {
     void window.desktop.links.hasCookies().then((result) => {
       if (result.ok) setLoggedIn(result.data)
     })
-    return window.desktop.links.onCookiesCaptured(() => {
+    const unsubscribe = window.desktop.links.onCookiesCaptured(() => {
       setLoggedIn(true)
       pushToast({ kind: 'success', title: '小红书已登录', message: '登录凭据已安全保存' })
     })
+    return () => {
+      stopRef.current = true
+      unsubscribe()
+    }
   }, [pushToast])
 
   const loadLinks = (text: string) => {

@@ -26,6 +26,9 @@ const boot = async (): Promise<void> => {
   registerIpc(services, paths, () => mainWindow)
 
   services.license.startHeartbeat((message) => {
+    services?.collection.stop()
+    services?.browser.closeBloggerBrowser()
+    services?.browser.closeInviteBrowser()
     services?.accounts.stopPeriodicChecks()
     services?.accounts.cancelLogin()
     if (!mainWindow || mainWindow.isDestroyed()) return
@@ -50,6 +53,9 @@ app.on('activate', () => {
 })
 
 app.on('window-all-closed', () => {
+  services?.collection.stop()
+  services?.browser.closeBloggerBrowser()
+  services?.browser.closeInviteBrowser()
   services?.accounts.stopPeriodicChecks()
   services?.accounts.cancelLogin()
   services?.license.stopHeartbeat()

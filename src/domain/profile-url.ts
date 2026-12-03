@@ -1,6 +1,6 @@
 const PGY_PATTERN = /pgy\.xiaohongshu\.com\/solar\/pre-trade\/blogger-detail\/([a-f0-9]+)/i
-const XHS_PATTERN = /www\.xiaohongshu\.com\/user\/profile\/([a-f0-9]+)/i
-const SHORT_LINK_PATTERN = /https?:\/\/(?:www\.)?xhslink\.com\/m\/[A-Za-z0-9]+/g
+const XHS_PATTERN = /(?:www\.|m\.)?xiaohongshu\.com\/user\/profile\/([a-f0-9]+)/i
+const SHORT_LINK_PATTERN = /https?:\/\/(?:www\.)?xhslink\.com\/(?:[A-Za-z0-9_-]+\/)?[A-Za-z0-9_-]+/gi
 
 export interface ParsedProfileUrl {
   userId: string
@@ -39,6 +39,6 @@ export const extractProfileUserId = (value: string): string =>
   parseProfileUrl(value)?.userId ?? value.match(/([0-9a-f]{24})/i)?.[1] ?? ''
 
 export const extractBaseProfileUrl = (value: string): string => {
-  const match = value.match(/https?:\/\/www\.xiaohongshu\.com\/user\/profile\/[0-9a-fA-F]{24}/)
-  return match?.[0] ?? ''
+  const match = value.match(/https?:\/\/(?:www\.|m\.)?xiaohongshu\.com\/user\/profile\/([0-9a-fA-F]{24})/)
+  return match?.[1] ? `https://www.xiaohongshu.com/user/profile/${match[1]}` : ''
 }

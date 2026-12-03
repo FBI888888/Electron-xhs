@@ -87,15 +87,16 @@ export class AccountSessionService {
     await this.repository.save(
       latest.map((account) => {
         const usage = usageById.get(account.id)
-        return usage
-          ? {
-              ...account,
-              status: usage.status,
-              lastUseDate: usage.lastUseDate,
-              todayUseCount: usage.todayUseCount,
-              updatedAt: usage.updatedAt
-            }
-          : account
+        if (!usage) return account
+        // Never overwrite a freshly refreshed account's active status with an earlier expired snapshot
+        const sameCookies = account.cookies === usage.cookies
+        return {
+          ...account,
+          status: sameCookies ? usage.status : account.status,
+          lastUseDate: usage.lastUseDate,
+          todayUseCount: usage.todayUseCount,
+          updatedAt: usage.updatedAt
+        }
       })
     )
   }
@@ -153,6 +154,7 @@ export class AccountSessionService {
     if (!nextCookies) return err('INVALID_INPUT', 'Cookies 不能为空')
     const cookiesChanged = nextCookies !== target.cookies
     const checked = cookiesChanged ? await this.checkAccount(nextCookies) : null
+    if (checked && !checked.ok) return checked
     const account: Account = {
       ...target,
       remark: patch.remark?.trim() ?? target.remark,
@@ -160,7 +162,7 @@ export class AccountSessionService {
       email: patch.clearCredentials ? undefined : (patch.email?.trim() ?? target.email),
       password: patch.clearCredentials ? undefined : (patch.password ?? target.password),
       nickname: checked?.ok ? checked.data.nickname : target.nickname,
-      status: checked ? (checked.ok ? 'active' : 'expired') : target.status,
+      status: checked?.ok ? 'active' : target.status,
       updatedAt: new Date().toISOString()
     }
     await this.repository.save(accounts.map((item) => (item.id === accountId ? account : item)))
@@ -354,9 +356,20 @@ export class AccountSessionService {
   private async saveCapturedWebAccount(cookies: string, nickname: string, remark: string): Promise<void> {
     const accounts = await this.repository.list()
     const now = new Date().toISOString()
-    const duplicate = accounts.find((account) => account.cookies === cookies)
+    const duplicate = accounts.find(
+      (account) =>
+        account.cookies === cookies ||
+        (Boolean(nickname) && account.nickname === nickname && account.remark === remark)
+    )
     const account: Account = duplicate
-      ? { ...duplicate, remark: remark || duplicate.remark, nickname: nickname || duplicate.nickname, status: 'active', updatedAt: now }
+      ? {
+          ...duplicate,
+          cookies,
+          remark: remark || duplicate.remark,
+          nickname: nickname || duplicate.nickname,
+          status: 'active',
+          updatedAt: now
+        }
       : {
           id: randomUUID(),
           remark,

@@ -1,4 +1,5 @@
 import { dialog } from 'electron'
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, extname, join } from 'node:path'
 import * as XLSX from 'xlsx'
@@ -9,6 +10,7 @@ import type {
   InviteItem,
   LinkConversionItem
 } from '@shared/models'
+import { formatLocalDate, formatLocalTimestamp } from '@shared/date'
 import { projectCollectionAoa } from '@domain/export-projection'
 import { err, ok, type Result } from '@shared/result'
 
@@ -63,11 +65,23 @@ const saveWorkbook = async (
   )
 }
 
-const collectionDestination = (settings: CollectionSettings): string | undefined => {
+const collectionDestination = (
+  settings: CollectionSettings,
+  avoidOverwrite = false
+): string | undefined => {
   const directory = settings.output.directory.trim()
   if (!directory) return undefined
-  if (extname(directory).toLowerCase() === '.xlsx') return directory
-  return join(directory, settings.output.filename || 'collected_data.xlsx')
+  let target =
+    extname(directory).toLowerCase() === '.xlsx'
+      ? directory
+      : join(directory, settings.output.filename || 'collected_data.xlsx')
+  if (extname(target).toLowerCase() !== '.xlsx') target += '.xlsx'
+  if (avoidOverwrite && existsSync(target)) {
+    const suffix = formatLocalTimestamp()
+    const base = target.slice(0, -'.xlsx'.length)
+    target = `${base}_${suffix}.xlsx`
+  }
+  return target
 }
 
 const listValue = (value: unknown): string =>
@@ -92,14 +106,15 @@ export class ExportService {
   exportCollection(
     state: CollectionTaskState,
     settings: CollectionSettings,
-    includeIncomplete = false
+    includeIncomplete = false,
+    avoidOverwrite = false
   ): Promise<Result<string | null>> {
     return saveAoa(
       '导出采集快照',
       settings.output.filename || 'collected_data.xlsx',
       projectCollectionAoa(state, settings, includeIncomplete),
       '采集数据',
-      collectionDestination(settings)
+      collectionDestination(settings, avoidOverwrite)
     )
   }
 
@@ -117,7 +132,7 @@ export class ExportService {
   exportBloggers(items: BloggerListItem[]): Promise<Result<string | null>> {
     return saveWorkbook(
       '导出达人列表',
-      `达人列表_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      `达人列表_${formatLocalDate()}.xlsx`,
       items.map((item) => ({
         蒲公英主页: `https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/${item.userId}`,
         小红书主页: `https://www.xiaohongshu.com/user/profile/${item.userId}`,
@@ -130,7 +145,7 @@ export class ExportService {
         '粉丝数-万': item.fansCount ? (item.fansCount / 10000).toFixed(2) : 0,
         '阅读中位数(合作)': item.raw.readMidCoop30 ?? 0,
         '互动中位数(合作)': item.raw.interMidCoop30 ?? 0,
-        外溢进店中位数: item.raw.mcpuvNum30d ?? 0,
+        外溢进店中位数: item.raw.mCpuvNum30d ?? item.raw.mcpuvNum30d ?? 0,
         图文报价: item.picturePrice ?? 0,
         视频报价: item.videoPrice ?? 0
       })),
@@ -158,7 +173,7 @@ export class ExportService {
   exportInvites(items: InviteItem[]): Promise<Result<string | null>> {
     return saveWorkbook(
       '导出邀约结果',
-      `达人邀约数据_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      `达人邀约数据_${formatLocalDate()}.xlsx`,
       items.map((item) => ({
         邀约状态: inviteStatusLabel[item.status],
         账号昵称: item.accountNickname ?? '',
@@ -179,7 +194,7 @@ export class ExportService {
   exportInviteTemplate(): Promise<Result<string | null>> {
     return saveWorkbook(
       '导出邀约模板',
-      `达人邀约模板_${new Date().toISOString().slice(0, 10)}.xlsx`,
+      `达人邀约模板_${formatLocalDate()}.xlsx`,
       [
         {
           账号昵称: '示例昵称',

@@ -39,7 +39,10 @@ export const BloggersPage = () => {
   const license = useAppStore((state) => state.license)
   const accounts = useAppStore((state) => state.accounts).filter((account) => account.status === 'active')
   const pushToast = useToastStore((state) => state.push)
-  const [accountId, setAccountId] = useState(accounts[0]?.id ?? '')
+  const [selectedAccountId, setSelectedAccountId] = useState('')
+  const accountId = accounts.some((account) => account.id === selectedAccountId)
+    ? selectedAccountId
+    : (accounts[0]?.id ?? '')
   const [maxPages, setMaxPages] = useState(500)
   const [captured, setCaptured] = useState(false)
   const [phase, setPhase] = useState<FetchPhase>('idle')
@@ -60,6 +63,8 @@ export const BloggersPage = () => {
       pushToast({ kind: 'success', title: '筛选条件已捕获', message: '现在可以批量获取达人列表' })
     })
     return () => {
+      stopRef.current = true
+      pauseRef.current = false
       unsubscribe()
       void window.desktop.bloggers.closeBrowser()
     }
@@ -74,7 +79,7 @@ export const BloggersPage = () => {
     pauseRef.current = false
     await window.desktop.bloggers.closeBrowser()
     setCaptured(false)
-    setAccountId(nextAccountId)
+    setSelectedAccountId(nextAccountId)
   }
 
   const openBrowser = async (): Promise<void> => {
@@ -280,7 +285,7 @@ export const BloggersPage = () => {
                     <td>{item.fansCount?.toLocaleString() || '—'}<small>{item.fansCount ? `${(item.fansCount / 10000).toFixed(2)} 万` : ''}</small></td>
                     <td>{String(item.raw.readMidCoop30 ?? '—')}</td>
                     <td>{String(item.raw.interMidCoop30 ?? '—')}</td>
-                    <td>{String(item.raw.mcpuvNum30d ?? '—')}</td>
+                    <td>{String(item.raw.mCpuvNum30d ?? item.raw.mcpuvNum30d ?? '—')}</td>
                     <td>{item.picturePrice || '—'}</td>
                     <td>{item.videoPrice || '—'}</td>
                   </tr>

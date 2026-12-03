@@ -21,8 +21,9 @@ const asTarget = (url: ReturnType<typeof parseProfileUrls>[number]): CollectionT
 export const CollectionPage = () => {
   const task = useAppStore((state) => state.task)
   const settings = useAppStore((state) => state.settings)
+  const draftTargets = useAppStore((state) => state.draftTargets)
+  const setDraftTargets = useAppStore((state) => state.setDraftTargets)
   const pushToast = useToastStore((state) => state.push)
-  const [draftTargets, setDraftTargets] = useState<CollectionTarget[]>([])
   const [textOpen, setTextOpen] = useState(false)
   const [importText, setImportText] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -32,12 +33,21 @@ export const CollectionPage = () => {
   const visibleTargets = task.status === 'idle' ? draftTargets : task.targets
   const selected = visibleTargets.find((target) => target.id === selectedId) ?? null
   const progress = task.total > 0 ? Math.round((task.completed / task.total) * 100) : 0
-  const canStart = draftTargets.length > 0 && !running
+  const canStart = visibleTargets.length > 0 && !running
   const accountCount = useAppStore((state) => state.accounts.filter((account) => account.status === 'active').length)
 
-  const mergeUrls = (urls: string[]) => {
+  const mergeUrls = async (urls: string[]) => {
     const parsed = parseProfileUrls(urls.join('\n'))
-    const unique = new Map(draftTargets.map((target) => [target.userId, target]))
+    if (parsed.length === 0) {
+      pushToast({ kind: 'warning', title: '未识别到达人主页', message: '请检查链接是否为蒲公英或小红书达人主页' })
+      return
+    }
+    const baseTargets = task.status === 'idle' ? draftTargets : []
+    if (task.status !== 'idle' && !running) {
+      await window.desktop.collection.clear()
+      setSelectedId(null)
+    }
+    const unique = new Map(baseTargets.map((target) => [target.userId, target]))
     parsed.forEach((item) => unique.set(item.userId, asTarget(item)))
     setDraftTargets([...unique.values()])
     pushToast({ kind: 'success', title: '导入完成', message: `当前列表共 ${unique.size} 个达人` })
@@ -45,12 +55,12 @@ export const CollectionPage = () => {
 
   const importFile = async () => {
     const result = await window.desktop.collection.importTargets()
-    if (result.ok && result.data.length > 0) mergeUrls(result.data)
+    if (result.ok && result.data.length > 0) await mergeUrls(result.data)
     else if (!result.ok) pushToast({ kind: 'error', title: '导入失败', message: result.error.message })
   }
 
-  const importFromText = () => {
-    mergeUrls(importText.split(/\r?\n/))
+  const importFromText = async () => {
+    await mergeUrls(importText.split(/\r?\n/))
     setImportText('')
     setTextOpen(false)
   }
@@ -67,10 +77,19 @@ export const CollectionPage = () => {
     if (!result.ok) pushToast({ kind: 'error', title: '无法开始', message: result.error.message })
   }
 
-  const start = () => startTargets(draftTargets)
+  const start = () => startTargets(task.status === 'idle' ? draftTargets : task.targets)
   const retryTargets = task.targets.filter((target) =>
-    ['failed', 'cancelled'].includes(target.status)
+    ['failed', 'cancelled', 'pending'].includes(target.status)
   )
+
+  const retryIncomplete = async () => {
+    if (accountCount === 0) {
+      pushToast({ kind: 'warning', title: '没有可用账号', message: '请先在账号管理中验证至少一个账号' })
+      return
+    }
+    const result = await window.desktop.collection.retryIncomplete(settings)
+    if (!result.ok) pushToast({ kind: 'error', title: '无法重试', message: result.error.message })
+  }
 
   const action = async (kind: 'pause' | 'resume' | 'stop') => {
     const result = await window.desktop.collection[kind]()
@@ -123,7 +142,7 @@ export const CollectionPage = () => {
             {task.status === 'running' && <Button icon={<Pause size={15} />} onClick={() => void action('pause')}>暂停</Button>}
             {task.status === 'paused' && <Button icon={<RotateCcw size={15} />} onClick={() => void action('resume')}>继续</Button>}
             {running && <Button variant="danger" icon={<Square size={15} />} onClick={() => void action('stop')}>停止</Button>}
-            {!running && retryTargets.length > 0 && <Button icon={<RotateCcw size={15} />} onClick={() => void startTargets(retryTargets)}>重试未完成 ({retryTargets.length})</Button>}
+            {!running && retryTargets.length > 0 && <Button icon={<RotateCcw size={15} />} onClick={() => void retryIncomplete()}>重试未完成 ({retryTargets.length})</Button>}
             <label className="toggle-row toggle-row--compact"><input type="checkbox" checked={includeIncomplete} onChange={(event) => setIncludeIncomplete(event.target.checked)} /><span>含未完成</span></label>
             <Button icon={<Download size={15} />} disabled={visibleTargets.length === 0 || (!includeIncomplete && visibleTargets.every((item) => !item.snapshot))} onClick={() => void exportResults()}>导出结果</Button>
           </div>
@@ -146,7 +165,7 @@ export const CollectionPage = () => {
           </aside>
         </div>
       </div>
-      <Dialog open={textOpen} title="文本导入" onClose={() => setTextOpen(false)} footer={<><Button onClick={() => setTextOpen(false)}>取消</Button><Button variant="primary" onClick={importFromText}>导入并去重</Button></>}>
+      <Dialog open={textOpen} title="文本导入" onClose={() => setTextOpen(false)} footer={<><Button onClick={() => setTextOpen(false)}>取消</Button><Button variant="primary" onClick={() => void importFromText()}>导入并去重</Button></>}>
         <label className="field"><span>每行一个蒲公英或小红书达人主页</span><textarea rows={10} value={importText} onChange={(event) => setImportText(event.target.value)} placeholder="https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/..." /></label>
       </Dialog>
       <Dialog open={clearOpen} title="确认清空" onClose={() => setClearOpen(false)} footer={<><Button onClick={() => setClearOpen(false)}>取消</Button><Button variant="danger" onClick={() => void clearList()}>清空列表</Button></>}>

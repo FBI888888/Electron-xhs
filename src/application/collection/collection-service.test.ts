@@ -140,4 +140,60 @@ describe('CollectionService account recovery', () => {
       expect(reset.data.targets).toEqual([])
     }
   })
+
+  it('retries only incomplete targets while preserving already-succeeded snapshots', async () => {
+    const sessions = {
+      cancelRefreshes: () => undefined,
+      listInternal: async () => [makeAccount('account-1', 'cookie')],
+      saveUsage: async () => undefined,
+      refreshInternal: async () => err('AUTH_EXPIRED', 'unused')
+    }
+    let secondTargetAttempt = 0
+    const service = new CollectionService(sessions, {
+      collect: async (userId: string) => {
+        if (userId === 'target-2') {
+          secondTargetAttempt += 1
+          if (secondTargetAttempt === 1) throw { code: 'UNAVAILABLE', message: '暂时不可用' }
+        }
+        return { data: { name: `达人-${userId}` }, errors: [] }
+      }
+    })
+    const twoTargetInput: CollectionTaskInput = {
+      ...input,
+      targets: [
+        ...input.targets,
+        {
+          userId: 'target-2',
+          pgyUrl: 'https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/target-2',
+          xhsUrl: 'https://www.xiaohongshu.com/user/profile/target-2'
+        }
+      ]
+    }
+    const waitTerminal = (): Promise<CollectionTaskState> =>
+      new Promise((resolve) => {
+        const unsubscribe = service.subscribe((event) => {
+          if (event.type === 'state' && ['completed', 'failed', 'cancelled'].includes(event.state.status)) {
+            unsubscribe()
+            resolve(event.state)
+          }
+        })
+      })
+
+    const firstDone = waitTerminal()
+    const started = await service.start(twoTargetInput)
+    expect(started.ok).toBe(true)
+    const firstState = await firstDone
+    expect(firstState.succeeded).toBe(1)
+    expect(firstState.failed).toBe(1)
+
+    const retryDone = waitTerminal()
+    const retried = await service.retryIncomplete(input.settings)
+    expect(retried.ok).toBe(true)
+    const finalState = await retryDone
+    expect(finalState.status).toBe('completed')
+    expect(finalState.succeeded).toBe(2)
+    expect(finalState.failed).toBe(0)
+    expect(finalState.targets[0]?.snapshot?.data.name).toBe('达人-target-1')
+    expect(finalState.targets[1]?.snapshot?.data.name).toBe('达人-target-2')
+  })
 })

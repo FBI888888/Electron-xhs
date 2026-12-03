@@ -32,6 +32,7 @@ const classifyError = (source: string, message = '采集失败'): CollectionSubt
   if (
     normalized.includes('401') ||
     normalized.includes('403') ||
+    normalized.includes('-100') ||
     normalized.includes('登录') ||
     normalized.includes('cookie')
   ) {
@@ -40,7 +41,7 @@ const classifyError = (source: string, message = '采集失败'): CollectionSubt
   if (normalized.includes('406') || normalized.includes('不可用')) {
     return { source, code: 'UNAVAILABLE', message, retryable: false }
   }
-  if (normalized.includes('频') || normalized.includes('429')) {
+  if (normalized.includes('频') || normalized.includes('429') || normalized.includes('300013')) {
     return { source, code: 'RATE_LIMITED', message, retryable: true }
   }
   if (

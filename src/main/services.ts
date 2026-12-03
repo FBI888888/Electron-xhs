@@ -55,7 +55,8 @@ export const createServices = (
     if (event.type === 'state' && event.state.status === 'completed') {
       void settings.read().then(async (collectionSettings) => {
         if (!collectionSettings.output.directory.trim()) return
-        const exported = await exporter.exportCollection(event.state, collectionSettings)
+        if (!event.state.targets.some((target) => Boolean(target.snapshot))) return
+        const exported = await exporter.exportCollection(event.state, collectionSettings, false, true)
         const currentWindow = getMainWindow()
         if (!currentWindow || currentWindow.isDestroyed()) return
         const exportEvent: CollectionEvent = exported.ok

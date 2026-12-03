@@ -1,4 +1,5 @@
 import type { Account } from '@shared/models'
+import { formatLocalDate } from '@shared/date'
 
 export interface AccountAllocation {
   account: Account
@@ -6,7 +7,7 @@ export interface AccountAllocation {
   nextIndex: number
 }
 
-const dateKey = (date = new Date()): string => date.toISOString().slice(0, 10)
+const dateKey = (date = new Date()): string => formatLocalDate(date)
 
 export const allocateAccount = (
   accounts: Account[],

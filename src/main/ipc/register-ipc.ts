@@ -146,6 +146,12 @@ export const registerIpc = (
       ? guard(() => services.collection.start(parsed.data))
       : err('INVALID_INPUT', '采集任务参数无效', { details: parsed.error.message })
   })
+  handle(IPC.collectionRetryIncomplete, async (settings: unknown) => {
+    const parsed = settingsSchema.safeParse(settings)
+    return parsed.success
+      ? guard(() => services.collection.retryIncomplete(parsed.data))
+      : err('INVALID_INPUT', '采集设置参数无效', { details: parsed.error.message })
+  })
   handle(IPC.collectionPause, () => services.collection.pause())
   handle(IPC.collectionResume, () => services.collection.resume())
   handle(IPC.collectionStop, () => services.collection.stop())
@@ -207,11 +213,14 @@ export const registerIpc = (
     guardSvip(async () => {
       const account = await services.accounts.getAccount(accountId)
       if (!account) return err('NOT_FOUND', '账号不存在')
-      return services.browser.openInviteBrowser(account, profileUrl, () => {
+      return services.browser.openInviteBrowser(account, profileUrl, (kolId) => {
         const window = getMainWindow()
-        if (window && !window.isDestroyed()) window.webContents.send(IPC.invitesRequestCaptured)
+        if (window && !window.isDestroyed()) window.webContents.send(IPC.invitesRequestCaptured, kolId)
       })
     })
+  )
+  handle(IPC.invitesCloseBrowser, () =>
+    guardSvip(() => services.browser.closeInviteBrowser())
   )
   handle(IPC.invitesSend, async (item: InviteItem, accountId: string) =>
     guardSvip(async () => {

@@ -52,6 +52,7 @@ export interface DesktopApi {
   collection: {
     importTargets: () => Promise<Result<string[]>>
     start: (input: CollectionTaskInput) => Promise<Result<CollectionTaskState>>
+    retryIncomplete: (settings: CollectionSettings) => Promise<Result<CollectionTaskState>>
     pause: () => Promise<Result<CollectionTaskState>>
     resume: () => Promise<Result<CollectionTaskState>>
     stop: () => Promise<Result<CollectionTaskState>>
@@ -80,8 +81,9 @@ export interface DesktopApi {
     importItems: () => Promise<Result<InviteItem[]>>
     exportTemplate: () => Promise<Result<string | null>>
     openBrowser: (accountId: string, profileUrl: string) => Promise<Result<void>>
+    closeBrowser: () => Promise<Result<void>>
     send: (item: InviteItem, accountId: string) => Promise<Result<InviteItem>>
     export: (items: InviteItem[]) => Promise<Result<string | null>>
-    onRequestCaptured: (listener: () => void) => () => void
+    onRequestCaptured: (listener: (kolId?: string) => void) => () => void
   }
 }

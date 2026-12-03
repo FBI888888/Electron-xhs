@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Account } from '../../shared/models'
-import { ok } from '../../shared/result'
+import { err, ok } from '../../shared/result'
 import { AccountSessionService, toAccountView } from './account-session-service'
 
 const account = (overrides: Partial<Account> = {}): Account => ({
@@ -94,5 +94,42 @@ describe('AccountSessionService', () => {
     expect(result.data.hasCredentials).toBe(true)
     expect(result.data).not.toHaveProperty('password')
     expect(repository.current()[0]?.password).toBe('secret-password')
+  })
+
+  it('rejects invalid replacement cookies in update without corrupting existing account', async () => {
+    const repository = store([account()])
+    const loginDriver = {
+      cancel: () => undefined,
+      cancelAutomation: () => undefined,
+      openWebLogin: async () => ok(undefined),
+      passwordLogin: async () => ok({ cookies: 'unused', nickname: 'unused' })
+    }
+    const service = new AccountSessionService(
+      repository,
+      loginDriver,
+      async () => err('AUTH_EXPIRED', '登录已失效')
+    )
+
+    const result = await service.update('account-1', { cookies: 'invalid-cookie' })
+    expect(result.ok).toBe(false)
+    expect(repository.current()[0]?.cookies).toBe('old-cookie-value')
+    expect(repository.current()[0]?.status).toBe('active')
+  })
+
+  it('does not overwrite refreshed active status with stale expired usage snapshot', async () => {
+    const repository = store([account({ cookies: 'fresh-cookie', status: 'active' })])
+    const loginDriver = {
+      cancel: () => undefined,
+      cancelAutomation: () => undefined,
+      openWebLogin: async () => ok(undefined),
+      passwordLogin: async () => ok({ cookies: 'unused', nickname: 'unused' })
+    }
+    const service = new AccountSessionService(repository, loginDriver, async () => ok({ nickname: 'ok' }))
+
+    await service.saveUsage([
+      account({ cookies: 'old-cookie-value', status: 'expired', todayUseCount: 3, lastUseDate: '2026-12-04' })
+    ])
+    expect(repository.current()[0]?.status).toBe('active')
+    expect(repository.current()[0]?.todayUseCount).toBe(3)
   })
 })

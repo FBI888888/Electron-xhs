@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { allocateAccount } from '@domain/account-allocation'
 import { createIdleTaskState, reduceTaskState } from '@domain/task-machine'
+import { formatLocalDate } from '@shared/date'
 import type {
   Account,
+  CollectionSettings,
   CollectionTarget,
   CollectionTaskInput,
   CollectionTaskState
@@ -40,7 +42,8 @@ export class CollectionService {
   private abortController: AbortController | null = null
   private accounts: Account[] = []
   private accountIndex = 0
-  private queueIndex = 0
+  private pendingIndices: number[] = []
+  private queueCursor = 0
 
   constructor(
     private readonly accountSessions: AccountSessions,
@@ -73,16 +76,74 @@ export class CollectionService {
       total: input.targets.length,
       startedAt
     })
+    const targets = input.targets.map(asTarget)
     this.state = {
       ...reduceTaskState(this.state, { type: 'start' }),
-      targets: input.targets.map(asTarget)
+      targets
     }
     this.abortController = new AbortController()
     this.accountIndex = 0
-    this.queueIndex = 0
+    this.pendingIndices = targets.map((_, index) => index)
+    this.queueCursor = 0
     this.emitState()
     this.log('info', `开始采集 ${input.targets.length} 个目标`)
-    void this.run(input)
+    void this.run(input.settings)
+    return ok(this.getState())
+  }
+
+  async retryIncomplete(settings: CollectionSettings): Promise<Result<CollectionTaskState>> {
+    if (['preparing', 'running', 'paused', 'stopping'].includes(this.state.status)) {
+      return err('CONFLICT', '已有采集任务正在运行')
+    }
+
+    const retryIndices: number[] = []
+    this.state.targets.forEach((target, index) => {
+      if (['failed', 'cancelled', 'pending'].includes(target.status)) {
+        retryIndices.push(index)
+      }
+    })
+    if (retryIndices.length === 0) {
+      return err('INVALID_INPUT', '没有需要重试的未完成目标')
+    }
+
+    this.accounts = await this.accountSessions.listInternal()
+    if (!this.accounts.some((account) => account.status === 'active')) {
+      return err('INVALID_INPUT', '没有可用账号，请先验证账号状态')
+    }
+
+    const retrySet = new Set(retryIndices)
+    const targets = this.state.targets.map((target, index) =>
+      retrySet.has(index)
+        ? {
+            ...target,
+            status: 'pending' as const,
+            statusText: '待重试',
+            errors: [],
+            collectedAt: undefined
+          }
+        : target
+    )
+    const terminal = targets.filter((target) =>
+      ['completed', 'partial', 'failed', 'cancelled'].includes(target.status)
+    )
+    this.state = {
+      ...this.state,
+      status: 'running',
+      message: undefined,
+      finishedAt: undefined,
+      targets,
+      total: targets.length,
+      completed: terminal.length,
+      succeeded: targets.filter((target) => ['completed', 'partial'].includes(target.status)).length,
+      failed: 0
+    }
+    this.abortController = new AbortController()
+    this.accountIndex = 0
+    this.pendingIndices = retryIndices
+    this.queueCursor = 0
+    this.emitState()
+    this.log('info', `开始重试 ${retryIndices.length} 个未完成目标（保留已成功的 ${this.state.succeeded} 条快照）`)
+    void this.run(settings)
     return ok(this.getState())
   }
 
@@ -121,10 +182,10 @@ export class CollectionService {
     return ok(this.getState())
   }
 
-  private async run(input: CollectionTaskInput): Promise<void> {
-    const workerCount = input.settings.concurrency
+  private async run(settings: CollectionSettings): Promise<void> {
+    const workerCount = settings.concurrency
     try {
-      await Promise.all(Array.from({ length: workerCount }, () => this.worker(input)))
+      await Promise.all(Array.from({ length: workerCount }, () => this.worker(settings)))
       await this.accountSessions.saveUsage(this.accounts)
 
       if (this.state.status === 'stopping' || this.abortController?.signal.aborted) {
@@ -153,19 +214,20 @@ export class CollectionService {
     }
   }
 
-  private async worker(input: CollectionTaskInput): Promise<void> {
+  private async worker(settings: CollectionSettings): Promise<void> {
     while (!this.abortController?.signal.aborted) {
       await this.waitWhilePaused()
       if (this.abortController?.signal.aborted) return
 
-      const index = this.queueIndex
-      this.queueIndex += 1
-      if (index >= this.state.targets.length) return
+      const cursor = this.queueCursor
+      this.queueCursor += 1
+      const index = this.pendingIndices[cursor]
+      if (index === undefined) return
 
       const allocation = allocateAccount(
         this.accounts,
         this.accountIndex,
-        input.settings.maxCount
+        settings.maxCount
       )
       if (!allocation) {
         this.updateTarget(index, {
@@ -194,7 +256,7 @@ export class CollectionService {
       })
 
       try {
-        const attempt = await this.collectWithRecovery(target, allocation.account, input)
+        const attempt = await this.collectWithRecovery(target, allocation.account, settings)
         const { result, account } = attempt
         if (this.abortController?.signal.aborted || this.state.status === 'stopping') {
           this.updateTarget(index, {
@@ -237,8 +299,8 @@ export class CollectionService {
         })
       }
 
-      if (input.settings.throttleMs > 0 && !this.abortController?.signal.aborted) {
-        await wait(input.settings.throttleMs)
+      if (settings.throttleMs > 0 && !this.abortController?.signal.aborted) {
+        await wait(settings.throttleMs)
       }
     }
   }
@@ -246,7 +308,7 @@ export class CollectionService {
   private async collectWithRecovery(
     target: CollectionTarget,
     initialAccount: Account,
-    input: CollectionTaskInput
+    settings: CollectionSettings
   ): Promise<CollectionAttempt> {
     let account = initialAccount
     let networkRetried = false
@@ -260,7 +322,7 @@ export class CollectionService {
         result = await this.collector.collect(
           target.userId,
           account.cookies,
-          input.settings.performanceFields
+          settings.performanceFields
         )
         const recoverable = result.errors.find((error) =>
           ['AUTH_EXPIRED', 'NETWORK', 'RATE_LIMITED'].includes(error.code)
@@ -309,7 +371,7 @@ export class CollectionService {
       const next = allocateAccount(
         this.accounts,
         this.accountIndex,
-        input.settings.maxCount,
+        settings.maxCount,
         new Date(),
         excludedAccounts
       )
@@ -334,7 +396,7 @@ export class CollectionService {
   }
 
   private releaseAccountUsage(accountId: string): void {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = formatLocalDate()
     this.accounts = this.accounts.map((account) =>
       account.id === accountId && account.lastUseDate === today
         ? { ...account, todayUseCount: Math.max(0, account.todayUseCount - 1) }

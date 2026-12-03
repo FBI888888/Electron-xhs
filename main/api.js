@@ -152,10 +152,12 @@ function getSignHeaders(url, body, cookies) {
 function makeRequest(options, postData = null) {
     return new Promise((resolve) => {
         const req = https.request(options, (res) => {
-            let data = '';
-            res.on('data', (chunk) => { data += chunk; });
+            const chunks = [];
+            res.on('data', (chunk) => {
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            });
             res.on('end', () => {
-                resolve({ statusCode: res.statusCode, data });
+                resolve({ statusCode: res.statusCode, data: Buffer.concat(chunks).toString('utf8') });
             });
         });
         
@@ -206,6 +208,7 @@ function getRequestOptions(url, cookies, method = 'GET', body = null) {
         method: method,
         headers: {
             'accept': 'application/json, text/plain, */*',
+            'accept-encoding': 'identity',
             'accept-language': 'zh-CN,zh;q=0.9',
             'referer': 'https://pgy.xiaohongshu.com/solar/pre-trade/home',
             'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
@@ -494,20 +497,20 @@ async function getFansSummary(userId, cookies) {
                         success: true,
                         message: '粉丝指标采集成功',
                         data: {
-                            '粉丝指标-粉丝增量': rawData.fansIncreaseNum || '',
-                            '粉丝指标-粉丝量变化幅度': rawData.fansGrowthRate ? `${rawData.fansGrowthRate}%` : '',
-                            '粉丝指标-活跃粉丝占比': rawData.activeFansRate ? `${rawData.activeFansRate}%` : '',
-                            '粉丝指标-阅读粉丝占比': rawData.readFansRate ? `${rawData.readFansRate}%` : '',
-                            '粉丝指标-互动粉丝占比': rawData.engageFansRate ? `${rawData.engageFansRate}%` : '',
-                            '粉丝指标-下单粉丝占比': rawData.payFansUserRate30d ? `${rawData.payFansUserRate30d}%` : '',
-                            '粉丝指标-涨粉优于同行': rawData.fansGrowthBeyondRate ? `${rawData.fansGrowthBeyondRate}%` : '',
-                            '粉丝指标-活跃粉丝数': rawData.activeFansL28 || '',
-                            '粉丝指标-活跃优于同行': rawData.activeFansBeyondRate ? `${rawData.activeFansBeyondRate}%` : '',
-                            '粉丝指标-互动粉丝数': rawData.engageFansL30 || '',
-                            '粉丝指标-互动优于同行': rawData.engageFansBeyondRate ? `${rawData.engageFansBeyondRate}%` : '',
-                            '粉丝指标-阅读粉丝数': rawData.readFansIn30 || '',
-                            '粉丝指标-阅读优于同行': rawData.readFansBeyondRate ? `${rawData.readFansBeyondRate}%` : '',
-                            '粉丝指标-下单粉丝数': rawData.payFansUserNum30d || ''
+                            '粉丝指标-粉丝增量': rawData.fansIncreaseNum ?? '',
+                            '粉丝指标-粉丝量变化幅度': rawData.fansGrowthRate != null && rawData.fansGrowthRate !== '' ? `${rawData.fansGrowthRate}%` : '',
+                            '粉丝指标-活跃粉丝占比': rawData.activeFansRate != null && rawData.activeFansRate !== '' ? `${rawData.activeFansRate}%` : '',
+                            '粉丝指标-阅读粉丝占比': rawData.readFansRate != null && rawData.readFansRate !== '' ? `${rawData.readFansRate}%` : '',
+                            '粉丝指标-互动粉丝占比': rawData.engageFansRate != null && rawData.engageFansRate !== '' ? `${rawData.engageFansRate}%` : '',
+                            '粉丝指标-下单粉丝占比': rawData.payFansUserRate30d != null && rawData.payFansUserRate30d !== '' ? `${rawData.payFansUserRate30d}%` : '',
+                            '粉丝指标-涨粉优于同行': rawData.fansGrowthBeyondRate != null && rawData.fansGrowthBeyondRate !== '' ? `${rawData.fansGrowthBeyondRate}%` : '',
+                            '粉丝指标-活跃粉丝数': rawData.activeFansL28 ?? '',
+                            '粉丝指标-活跃优于同行': rawData.activeFansBeyondRate != null && rawData.activeFansBeyondRate !== '' ? `${rawData.activeFansBeyondRate}%` : '',
+                            '粉丝指标-互动粉丝数': rawData.engageFansL30 ?? '',
+                            '粉丝指标-互动优于同行': rawData.engageFansBeyondRate != null && rawData.engageFansBeyondRate !== '' ? `${rawData.engageFansBeyondRate}%` : '',
+                            '粉丝指标-阅读粉丝数': rawData.readFansIn30 ?? '',
+                            '粉丝指标-阅读优于同行': rawData.readFansBeyondRate != null && rawData.readFansBeyondRate !== '' ? `${rawData.readFansBeyondRate}%` : '',
+                            '粉丝指标-下单粉丝数': rawData.payFansUserNum30d ?? ''
                         }
                     };
                 } else {
@@ -547,31 +550,31 @@ async function getFansProfile(userId, cookies) {
                     // 处理年龄分布
                     const ages = rawData.ages || [];
                     const agesStr = ages.map(item => 
-                        `${item.group || ''} ${((item.percent || 0) * 100).toFixed(1)}%`
+                        `${(item.group || '').trim() || '未知'} ${((item.percent || 0) * 100).toFixed(1)}%`
                     ).join('，');
                     
                     // 处理省份分布（取前20）
                     const provinces = (rawData.provinces || []).slice(0, 20);
                     const provincesStr = provinces.map(item => 
-                        `${item.name || ''} ${((item.percent || 0) * 100).toFixed(1)}%`
+                        `${(item.name || '').trim() || '未知'} ${((item.percent || 0) * 100).toFixed(1)}%`
                     ).join('，');
                     
                     // 处理城市分布（取前9）
                     const cities = (rawData.cities || []).slice(0, 9);
                     const citiesStr = cities.map(item => 
-                        `${item.name || ''} ${((item.percent || 0) * 100).toFixed(1)}%`
+                        `${(item.name || '').trim() || '未知'} ${((item.percent || 0) * 100).toFixed(1)}%`
                     ).join('，');
                     
                     // 处理设备分布（取前10）
                     const devices = (rawData.devices || []).slice(0, 10);
                     const devicesStr = devices.map(item => 
-                        `${item.desc || ''} ${((item.percent || 0) * 100).toFixed(1)}%`
+                        `${(item.desc || '').trim() || '未知'} ${((item.percent || 0) * 100).toFixed(1)}%`
                     ).join('，');
                     
                     // 处理兴趣分布（取前20）
                     const interests = (rawData.interests || []).slice(0, 20);
                     const interestsStr = interests.map(item => 
-                        `${item.name || ''} ${((item.percent || 0) * 100).toFixed(1)}%`
+                        `${(item.name || '').trim() || '未知'} ${((item.percent || 0) * 100).toFixed(1)}%`
                     ).join('，');
                     
                     return {
@@ -667,15 +670,26 @@ async function getCoreDataCpuv(userId, cookies) {
                             const cpuv = result.data?.sumData?.cpuv || 0;
                             return { success: true, cpuv: Number(cpuv).toFixed(2) };
                         }
+                        return { success: false, message: `接口返回错误: ${result.msg || `code=${result.code}`}` };
                     }
-                    return { success: false, cpuv: '0.00' };
+                    if (response.statusCode === 406) {
+                        return { success: false, unavailable: true, message: 'HTTP错误: 406', cpuv: '0.00' };
+                    }
+                    return {
+                        success: false,
+                        message: response.error ? `请求失败: ${response.error}` : `HTTP错误: ${response.statusCode}`
+                    };
                 } catch(e) {
-                    return { success: false, cpuv: '0.00' };
+                    return { success: false, message: `请求异常: ${e.message}` };
                 }
             });
         };
 
         const [r30, r90] = await Promise.all([getCpuv(1), getCpuv(2)]);
+        const fatal = [r30, r90].find((item) => !item.success && !item.unavailable);
+        if (fatal) {
+            return { success: false, message: fatal.message || '外溢进店单价获取失败' };
+        }
         
         return {
             success: true,

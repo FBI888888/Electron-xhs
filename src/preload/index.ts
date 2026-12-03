@@ -42,6 +42,7 @@ const desktop: DesktopApi = {
   collection: {
     importTargets: () => ipcRenderer.invoke(IPC.collectionImport),
     start: (input) => ipcRenderer.invoke(IPC.collectionStart, input),
+    retryIncomplete: (settings) => ipcRenderer.invoke(IPC.collectionRetryIncomplete, settings),
     pause: () => ipcRenderer.invoke(IPC.collectionPause),
     resume: () => ipcRenderer.invoke(IPC.collectionResume),
     stop: () => ipcRenderer.invoke(IPC.collectionStop),
@@ -72,9 +73,10 @@ const desktop: DesktopApi = {
     exportTemplate: () => ipcRenderer.invoke(IPC.invitesExportTemplate),
     openBrowser: (accountId, profileUrl) =>
       ipcRenderer.invoke(IPC.invitesOpenBrowser, accountId, profileUrl),
+    closeBrowser: () => ipcRenderer.invoke(IPC.invitesCloseBrowser),
     send: (item, accountId) => ipcRenderer.invoke(IPC.invitesSend, item, accountId),
     export: (items) => ipcRenderer.invoke(IPC.invitesExport, items),
-    onRequestCaptured: (listener) => on<void>(IPC.invitesRequestCaptured, listener)
+    onRequestCaptured: (listener) => on<string | undefined>(IPC.invitesRequestCaptured, listener)
   }
 }
 

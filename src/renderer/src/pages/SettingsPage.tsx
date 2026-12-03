@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { FolderOpen, Save } from 'lucide-react'
+import { FolderOpen, Save, X } from 'lucide-react'
 import { PERFORMANCE_FIELDS } from '@domain/performance-fields'
 import type { CollectionConcurrency, CollectionSettings } from '@shared/models'
 import { Button } from '@renderer/components/Button'
@@ -10,13 +10,16 @@ export const SettingsPage = () => {
   const stored = useAppStore((state) => state.settings)
   const persist = useAppStore((state) => state.persistSettings)
   const pushToast = useToastStore((state) => state.push)
-  const [draft, setDraft] = useState<CollectionSettings>(stored)
+  const [edited, setEdited] = useState<{ base: CollectionSettings; value: CollectionSettings } | null>(null)
+  const draft = edited && edited.base === stored ? edited.value : stored
+  const setDraft = (next: CollectionSettings) => setEdited({ base: stored, value: next })
 
   const save = async () => {
-    if (await persist(draft)) {
+    const result = await persist(draft)
+    if (result.ok) {
       pushToast({ kind: 'success', title: '设置已保存', message: '新任务将使用当前配置' })
     } else {
-      pushToast({ kind: 'error', title: '设置保存失败', message: '请检查输入内容后重试' })
+      pushToast({ kind: 'error', title: '设置保存失败', message: result.error || '请检查输入内容后重试' })
     }
   }
 
@@ -27,6 +30,10 @@ export const SettingsPage = () => {
       return
     }
     if (result.data) setDraft({ ...draft, output: { ...draft.output, directory: result.data } })
+  }
+
+  const clearDirectory = () => {
+    setDraft({ ...draft, output: { ...draft.output, directory: '' } })
   }
 
   const toggleField = (id: string) => {
@@ -44,7 +51,7 @@ export const SettingsPage = () => {
           <div className="settings-section__heading"><span className="eyebrow">输出</span><h2>本地快照文件</h2><p>未选择目录时，导出操作会询问保存位置。</p></div>
           <div className="form-grid settings-section__body">
             <label className="field"><span>默认文件名</span><input value={draft.output.filename} onChange={(event) => setDraft({ ...draft, output: { ...draft.output, filename: event.target.value } })} /></label>
-            <label className="field field--full"><span>默认目录</span><div className="inline-field"><input readOnly value={draft.output.directory} placeholder="未设置" /><Button icon={<FolderOpen size={15} />} onClick={() => void chooseDirectory()}>选择目录</Button></div></label>
+            <label className="field field--full"><span>默认目录</span><div className="inline-field"><input readOnly value={draft.output.directory} placeholder="未设置（导出时询问保存位置）" /><Button icon={<FolderOpen size={15} />} onClick={() => void chooseDirectory()}>选择目录</Button>{draft.output.directory && <Button icon={<X size={15} />} onClick={clearDirectory}>清空</Button>}</div></label>
           </div>
         </section>
 

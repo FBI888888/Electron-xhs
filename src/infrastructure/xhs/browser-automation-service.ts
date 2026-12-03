@@ -24,8 +24,8 @@ interface JsonHttpResponse<T> {
   payload: T
 }
 
-const cookieHeader = async (partition: Electron.Session, domain: string): Promise<string> => {
-  const cookies = await partition.cookies.get({ domain })
+const cookieHeader = async (partition: Electron.Session, url: string): Promise<string> => {
+  const cookies = await partition.cookies.get({ url })
   return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
 }
 
@@ -138,19 +138,87 @@ export class BrowserAutomationService {
     })
 
     let captured = false
+    const completeLogin = async (): Promise<void> => {
+      if (captured || !this.xhsLoginWindow || this.xhsLoginWindow.isDestroyed()) return
+      const cookies = await cookieHeader(loginSession, 'https://www.xiaohongshu.com')
+      if (!cookies) return
+      captured = true
+      await this.xhsCookies.set(cookies)
+      onCaptured()
+      if (this.xhsLoginWindow && !this.xhsLoginWindow.isDestroyed()) {
+        this.xhsLoginWindow.close()
+      }
+    }
+
+    // Intercept the page's own signed /api/sns/web/v2/user/me (or selfinfo) responses via CDP
+    const loginWindow = this.xhsLoginWindow
+    const trackedRequestIds = new Set<string>()
+    let cdpAttached = false
+    const attachNetworkObserver = (): void => {
+      if (cdpAttached || loginWindow.isDestroyed()) return
+      cdpAttached = true
+      try {
+        loginWindow.webContents.debugger.attach('1.3')
+        loginWindow.webContents.debugger.on('message', async (_event, method, params) => {
+          if (captured || loginWindow.isDestroyed()) return
+          if (method === 'Network.requestWillBeSent') {
+            const url = String(params?.request?.url ?? '')
+            if (url.includes('/api/sns/web/v2/user/me') || url.includes('/api/sns/web/v1/user/selfinfo')) {
+              trackedRequestIds.add(String(params.requestId))
+            }
+          } else if (method === 'Network.loadingFinished') {
+            const requestId = String(params?.requestId ?? '')
+            if (!trackedRequestIds.has(requestId)) return
+            trackedRequestIds.delete(requestId)
+            try {
+              const bodyResult = (await loginWindow.webContents.debugger.sendCommand(
+                'Network.getResponseBody',
+                { requestId }
+              )) as { body?: string; base64Encoded?: boolean }
+              const raw = bodyResult.base64Encoded
+                ? Buffer.from(bodyResult.body ?? '', 'base64').toString('utf8')
+                : (bodyResult.body ?? '')
+              const parsed = JSON.parse(raw) as Record<string, any>
+              if (
+                parsed?.success === true &&
+                parsed?.data?.guest !== true &&
+                (parsed?.data?.red_id || parsed?.data?.user_id)
+              ) {
+                await completeLogin()
+              }
+            } catch {
+              return
+            }
+          }
+        })
+        void loginWindow.webContents.debugger.sendCommand('Network.enable').catch(() => undefined)
+      } catch {
+        cdpAttached = false
+      }
+    }
+    loginWindow.webContents.once('did-start-loading', attachNetworkObserver)
+
+    // Fallback poll using page state + web_session cookie (no unsigned fetch calls)
     const timer = setInterval(async () => {
       if (captured || !this.xhsLoginWindow || this.xhsLoginWindow.isDestroyed()) return
       try {
-        const result = (await this.xhsLoginWindow.webContents.executeJavaScript(`
-          fetch('https://edith.xiaohongshu.com/api/sns/web/v2/user/me', { credentials: 'include' })
-            .then((response) => response.json())
-            .catch(() => null)
-        `)) as Record<string, any> | null
-        if (!result?.success || !result?.data?.red_id) return
-        captured = true
-        await this.xhsCookies.set(await cookieHeader(loginSession, '.xiaohongshu.com'))
-        onCaptured()
-        this.xhsLoginWindow.close()
+        const currentUrl = this.xhsLoginWindow.webContents.getURL()
+        const cookies = await loginSession.cookies.get({ url: 'https://www.xiaohongshu.com' })
+        const hasSession = cookies.some((cookie) => cookie.name === 'web_session' && cookie.value.length > 10)
+        if (!hasSession) return
+        const loggedIn = (await this.xhsLoginWindow.webContents.executeJavaScript(`
+          (() => {
+            const user = window.__INITIAL_STATE__?.user;
+            if (!user) return false;
+            const loggedFlag = user.loggedIn === true || user.loggedIn?._value === true;
+            const info = user.userInfo?._rawValue || user.userInfo?._value || user.userInfo || {};
+            const hasId = Boolean(info.redId || info.red_id || info.userId || info.user_id);
+            return Boolean((loggedFlag || hasId) && info.guest !== true);
+          })()
+        `)) as boolean
+        if (loggedIn || (hasSession && !/xiaohongshu\.com\/login/i.test(currentUrl) && currentUrl.includes('xiaohongshu.com/user/profile'))) {
+          await completeLogin()
+        }
       } catch {
         return
       }
@@ -158,11 +226,21 @@ export class BrowserAutomationService {
 
     this.xhsLoginWindow.on('closed', () => {
       clearInterval(timer)
+      if (cdpAttached) {
+        try {
+          if (!loginWindow.isDestroyed() && loginWindow.webContents.debugger.isAttached()) {
+            loginWindow.webContents.debugger.detach()
+          }
+        } catch {
+          // ignore detach errors on closed window
+        }
+      }
       void loginSession.clearStorageData()
       void loginSession.clearCache()
       this.xhsLoginWindow = null
     })
     await this.xhsLoginWindow.loadURL('https://www.xiaohongshu.com/login')
+    attachNetworkObserver()
     return ok(undefined)
   }
 
@@ -342,7 +420,7 @@ export class BrowserAutomationService {
       name: String(raw.name ?? raw.nickName ?? ''),
       avatarUrl: String(raw.headPhoto ?? raw.avatar ?? raw.image ?? raw.imageb ?? raw.headImage ?? raw.avatarUrl ?? ''),
       location: String(raw.location ?? ''),
-      fansCount: Number(raw.fansCount ?? raw.fansNum ?? 0),
+      fansCount: Number(raw.fansCount || raw.fansNum || 0),
       picturePrice: Number(raw.picturePrice ?? 0),
       videoPrice: Number(raw.videoPrice ?? 0),
       raw
@@ -386,8 +464,12 @@ export class BrowserAutomationService {
   async openInviteBrowser(
     account: Account,
     profileUrl: string,
-    onCaptured: () => void
+    onCaptured: (kolId?: string) => void
   ): Promise<Result<void>> {
+    if (this.inviteWindow && !this.inviteWindow.isDestroyed()) {
+      this.inviteWindow.close()
+      this.inviteWindow = null
+    }
     const partition = `memory-invite-${Date.now()}-${this.counter++}`
     const inviteSession = session.fromPartition(partition, { cache: false })
     await setCookieHeader(inviteSession, 'https://pgy.xiaohongshu.com', account.cookies)
@@ -421,36 +503,47 @@ export class BrowserAutomationService {
           this.capturedInviteRequest.requestId === details.id
         ) {
           this.capturedInviteRequest.headers = { ...details.requestHeaders }
-          onCaptured()
+          const kolId = String(this.capturedInviteRequest.body.kolId ?? '').trim() || undefined
+          onCaptured(kolId)
         }
         callback({ requestHeaders: details.requestHeaders })
       }
     )
 
-    this.inviteWindow = new BrowserWindow({
+    const inviteWindow = new BrowserWindow({
       width: 1200,
       height: 820,
       parent: this.parent() ?? undefined,
       title: '达人邀约',
       webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, partition }
     })
-    this.inviteWindow.webContents.setWindowOpenHandler(() => ({
+    this.inviteWindow = inviteWindow
+    inviteWindow.webContents.setWindowOpenHandler(() => ({
       action: 'allow',
       overrideBrowserWindowOptions: {
-        parent: this.inviteWindow ?? undefined,
+        parent: inviteWindow,
         webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, partition }
       }
     }))
-    this.inviteWindow.on('closed', () => {
+    inviteWindow.on('closed', () => {
       void inviteSession.clearStorageData()
       void inviteSession.clearCache()
-      this.inviteWindow = null
+      if (this.inviteWindow === inviteWindow) this.inviteWindow = null
     })
     const kolId = extractProfileUserId(profileUrl)
     const inviteUrl = kolId
       ? `https://pgy.xiaohongshu.com/solar/pre-trade/blogger-detail/${kolId}`
       : profileUrl
-    await this.inviteWindow.loadURL(inviteUrl)
+    await inviteWindow.loadURL(inviteUrl)
+    return ok(undefined)
+  }
+
+  closeInviteBrowser(): Result<void> {
+    if (this.inviteWindow && !this.inviteWindow.isDestroyed()) {
+      this.inviteWindow.close()
+    }
+    this.inviteWindow = null
+    this.capturedInviteRequest = null
     return ok(undefined)
   }
 
