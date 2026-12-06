@@ -4,6 +4,7 @@ import { createIdleTaskState, reduceTaskState } from '@domain/task-machine'
 import { formatLocalDate } from '@shared/date'
 import type {
   Account,
+  BloggerSnapshotPreview,
   CollectionSettings,
   CollectionTarget,
   CollectionTaskInput,
@@ -13,6 +14,41 @@ import { err, ok, toAppError, type Result } from '@shared/result'
 import type { CollectionEvent } from '@shared/desktop-api'
 import type { AccountSessionService } from '@application/accounts/account-session-service'
 import type { LegacyCollectorAdapter, CollectedProfile } from '@infrastructure/xhs/legacy-collector-adapter'
+
+const toFiniteNumber = (value: unknown): number | undefined => {
+  if (value === '' || value === null || value === undefined) return undefined
+  const num = Number(value)
+  return Number.isFinite(num) ? num : undefined
+}
+
+const buildSnapshotPreview = (data: Record<string, unknown>): BloggerSnapshotPreview => ({
+  fansCount: toFiniteNumber(data.fansCount),
+  location: typeof data.location === 'string' && data.location ? data.location : undefined,
+  picturePrice: toFiniteNumber(data.picturePrice),
+  videoPrice: toFiniteNumber(data.videoPrice),
+  dailyReadMid: toFiniteNumber(data.daily_mValidRawReadFeedNum),
+  coopReadMid: toFiniteNumber(data.coop_mValidRawReadFeedNum)
+})
+
+export const toCollectionViewState = (state: CollectionTaskState): CollectionTaskState => ({
+  ...state,
+  targets: state.targets.map((target) => {
+    const { snapshot, ...rest } = target
+    const hasSnapshot = Boolean(snapshot ?? target.hasSnapshot)
+    const snapshotFieldCount = snapshot
+      ? Object.keys(snapshot.data).length
+      : (target.snapshotFieldCount ?? 0)
+    const snapshotPreview = snapshot
+      ? buildSnapshotPreview(snapshot.data)
+      : target.snapshotPreview
+    return {
+      ...rest,
+      hasSnapshot,
+      snapshotFieldCount,
+      snapshotPreview
+    }
+  })
+})
 
 type AccountSessions = Pick<
   AccountSessionService,
@@ -51,7 +87,11 @@ export class CollectionService {
   ) {}
 
   getState(): CollectionTaskState {
-    return structuredClone(this.state)
+    return this.state
+  }
+
+  getViewState(): CollectionTaskState {
+    return toCollectionViewState(this.state)
   }
 
   subscribe(listener: (event: CollectionEvent) => void): () => void {
@@ -312,6 +352,7 @@ export class CollectionService {
   ): Promise<CollectionAttempt> {
     let account = initialAccount
     let networkRetried = false
+    const rateLimitRetriedAccounts = new Set<string>()
     const refreshedAccounts = new Set<string>()
     const excludedAccounts = new Set<string>()
 
@@ -360,7 +401,7 @@ export class CollectionService {
       }
 
       if (recoveryError.code === 'RATE_LIMITED') {
-        this.log('warning', `账号 ${account.remark || account.nickname} 触发频率限制，正在轮换账号`)
+        this.log('warning', `账号 ${account.remark || account.nickname} 触发风控或频率限制，正在更换 webId 并尝试恢复`)
         await wait(1500)
       }
 
@@ -376,6 +417,13 @@ export class CollectionService {
         excludedAccounts
       )
       if (!next) {
+        if (recoveryError.code === 'RATE_LIMITED' && !rateLimitRetriedAccounts.has(account.id)) {
+          rateLimitRetriedAccounts.add(account.id)
+          excludedAccounts.delete(account.id)
+          this.log('warning', `无其他可用账号，已更换随机 webId，等待后重试当前目标`)
+          await wait(2000)
+          continue
+        }
         if (result) return { result, account }
         throw recoveryError
       }
@@ -447,7 +495,7 @@ export class CollectionService {
   }
 
   private emitState(): void {
-    const event: CollectionEvent = { type: 'state', state: this.getState() }
+    const event: CollectionEvent = { type: 'state', state: this.state }
     this.listeners.forEach((listener) => listener(event))
   }
 

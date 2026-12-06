@@ -30,6 +30,17 @@ const performanceApi = require('../../main/performanceApi.js') as LegacyPerforma
 const classifyError = (source: string, message = '采集失败'): CollectionSubtaskError => {
   const normalized = message.toLowerCase()
   if (
+    normalized.includes('300013') ||
+    normalized.includes('429') ||
+    normalized.includes('461') ||
+    normalized.includes('频') ||
+    normalized.includes('安全限制') ||
+    normalized.includes('异常访问') ||
+    normalized.includes('已被限制')
+  ) {
+    return { source, code: 'RATE_LIMITED', message, retryable: true }
+  }
+  if (
     normalized.includes('401') ||
     normalized.includes('403') ||
     normalized.includes('-100') ||
@@ -40,9 +51,6 @@ const classifyError = (source: string, message = '采集失败'): CollectionSubt
   }
   if (normalized.includes('406') || normalized.includes('不可用')) {
     return { source, code: 'UNAVAILABLE', message, retryable: false }
-  }
-  if (normalized.includes('频') || normalized.includes('429') || normalized.includes('300013')) {
-    return { source, code: 'RATE_LIMITED', message, retryable: true }
   }
   if (
     normalized.includes('http错误: 0') ||

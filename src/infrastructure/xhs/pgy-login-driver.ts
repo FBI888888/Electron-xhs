@@ -313,6 +313,26 @@ export class PgyLoginDriver {
             })(${credentials});
           `)) as boolean
 
+          const isSecurityRestricted = async (): Promise<boolean> => {
+            if (window.isDestroyed()) return false
+            try {
+              return (await window.webContents.executeJavaScript(`
+                (() => {
+                  const title = document.title || '';
+                  const text = document.body?.innerText || '';
+                  return title.includes('安全限制') || (text.includes('安全限制') && text.includes('300013')) || text.includes('检测到异常访问，为保障账号安全本次访问已被限制');
+                })()
+              `)) as boolean
+            } catch {
+              return false
+            }
+          }
+
+          if (await isSecurityRestricted()) {
+            finish(err('RATE_LIMITED', '触发平台安全限制(300013)，请稍后重试或切换账号', { retryable: true }))
+            return
+          }
+
           let shown = false
           const showWindow = (message: string): void => {
             if (!shown && !window.isDestroyed()) {
@@ -331,6 +351,10 @@ export class PgyLoginDriver {
 
           const submittedAt = Date.now()
           while (!settled) {
+            if (await isSecurityRestricted()) {
+              finish(err('RATE_LIMITED', '触发平台安全限制(300013)，请稍后重试或切换账号', { retryable: true }))
+              return
+            }
             const cookies = pendingCookies || (await cookieHeader(loginSession))
             if (cookies.length > 50) {
               const checked = await checkPgyAccount(cookies)

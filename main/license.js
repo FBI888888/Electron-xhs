@@ -207,7 +207,12 @@ function getMacAddress() {
  * 生成唯一机器码
  * 结合多种硬件信息生成，防止单一硬件更换导致机器码变化
  */
+let cachedMachineCode = '';
+
 function generateMachineCode() {
+    if (cachedMachineCode) {
+        return cachedMachineCode;
+    }
     const platform = os.platform();
 
     // 组合多种硬件信息
@@ -253,7 +258,8 @@ function generateMachineCode() {
         .digest('hex');
     
     // 格式化为易读格式: XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
-    return hash.toUpperCase().match(/.{1,4}/g).join('-');
+    cachedMachineCode = hash.toUpperCase().match(/.{1,4}/g).join('-');
+    return cachedMachineCode;
 }
 
 // ==================== 本地存储 ====================
@@ -267,6 +273,7 @@ let deviceIdPath = '';
 function setDataPath(userDataPath) {
     licenseDataPath = path.join(userDataPath, 'license.dat');
     deviceIdPath = path.join(userDataPath, 'device.id');
+    cachedMachineCode = '';
 }
 
 function loadDeviceId() {

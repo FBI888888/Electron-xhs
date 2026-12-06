@@ -1,18 +1,21 @@
 import { useState } from 'react'
-import { KeyRound, LoaderCircle } from 'lucide-react'
+import { KeyRound } from 'lucide-react'
 import { Button } from '@renderer/components/Button'
+import { Dialog } from '@renderer/components/Dialog'
 import { useAppStore, useToastStore } from '@renderer/store/app-store'
 import logo from '@renderer/assets/logo.png'
 
 export const ActivationPage = () => {
   const [licenseKey, setLicenseKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmForce, setConfirmForce] = useState(false)
   const error = useAppStore((state) => state.licenseError)
   const setLicense = useAppStore((state) => state.setLicense)
   const pushToast = useToastStore((state) => state.push)
 
   const activate = async (force = false) => {
-    if (!licenseKey.trim()) return
+    if (!licenseKey.trim() || busy) return
+    setConfirmForce(false)
     setBusy(true)
     const result = await window.desktop.license.activate(licenseKey.trim().toUpperCase(), force)
     setBusy(false)
@@ -21,9 +24,8 @@ export const ActivationPage = () => {
       pushToast({ kind: 'success', title: '激活成功', message: '授权已绑定到当前设备' })
       return
     }
-    if (result.error.message.includes('绑定') && !force) {
-      const confirmed = window.confirm('该授权可能已绑定其他设备，是否强制换绑到当前设备？')
-      if (confirmed) void activate(true)
+    if (!force && (result.error.code === 'CONFLICT' || result.error.message.includes('绑定'))) {
+      setConfirmForce(true)
       return
     }
     pushToast({ kind: 'error', title: '激活失败', message: result.error.message })
@@ -57,13 +59,28 @@ export const ActivationPage = () => {
             </div>
           </label>
           {error && <div className="inline-alert inline-alert--warning">{error}</div>}
-          <Button variant="primary" disabled={busy || !licenseKey.trim()} onClick={() => void activate()}>
-            {busy && <LoaderCircle className="spin" size={16} />}
+          <Button variant="primary" loading={busy} disabled={!licenseKey.trim()} onClick={() => void activate()}>
             验证并激活
           </Button>
         </div>
         <footer>如需购买或更换授权，请联系软件服务方。</footer>
       </section>
+
+      <Dialog
+        open={confirmForce}
+        title="强制换绑授权"
+        onClose={() => setConfirmForce(false)}
+        footer={
+          <>
+            <Button onClick={() => setConfirmForce(false)}>取消</Button>
+            <Button variant="primary" loading={busy} onClick={() => void activate(true)}>
+              强制换绑到当前设备
+            </Button>
+          </>
+        }
+      >
+        <p className="muted-copy">该授权码已绑定其他设备，继续操作将自动解绑原设备并绑定到当前设备。确认继续吗？</p>
+      </Dialog>
     </main>
   )
 }

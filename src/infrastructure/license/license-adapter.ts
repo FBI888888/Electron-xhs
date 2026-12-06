@@ -52,10 +52,20 @@ export class LicenseAdapter {
     return mapInfo(legacyLicense.getLicenseInfo())
   }
 
-  async verify(maxAgeMs = 60_000): Promise<Result<LicenseInfo>> {
-    if (this.verifiedInfo && Date.now() - this.verifiedAt <= maxAgeMs) {
+  async verify(maxAgeMs = 5 * 60_000, force = false): Promise<Result<LicenseInfo>> {
+    const age = Date.now() - this.verifiedAt
+    if (!force && this.verifiedInfo && age <= maxAgeMs) {
       return ok(this.verifiedInfo)
     }
+    // Stale-while-revalidate: avoid blocking UI button clicks on a background auth check
+    if (!force && this.verifiedInfo && age <= maxAgeMs * 3) {
+      void this.refreshVerificationInBackground()
+      return ok(this.verifiedInfo)
+    }
+    return this.refreshVerificationInBackground()
+  }
+
+  private refreshVerificationInBackground(): Promise<Result<LicenseInfo>> {
     if (this.pendingVerification) return this.pendingVerification
 
     this.pendingVerification = (async () => {

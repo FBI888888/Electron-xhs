@@ -177,29 +177,125 @@ function makeRequest(options, postData = null) {
     });
 }
 
+const WEB_ID_ROTATE_INTERVAL = 50;
+const DEFAULT_WEB_ID_LENGTH = 32;
+const WEB_ID_STATE_KEY = Symbol.for('xhs.pgyWebIdRotator');
+const WEB_ID_COOKIE_PATTERN = /(^|;\s*)webId=([^;]*)/i;
+
+function getSharedWebIdState() {
+    const existing = globalThis[WEB_ID_STATE_KEY];
+    if (existing && existing.entries instanceof Map) {
+        return existing;
+    }
+    const created = {
+        requestCount: 0,
+        epoch: 0,
+        entries: new Map()
+    };
+    globalThis[WEB_ID_STATE_KEY] = created;
+    return created;
+}
+
+function generateRandomWebId(length, previous) {
+    const size = length >= 8 ? length : DEFAULT_WEB_ID_LENGTH;
+    for (let attempt = 0; attempt < 5; attempt++) {
+        const candidate = crypto.randomBytes(Math.ceil(size / 2)).toString('hex').slice(0, size);
+        if (candidate !== previous) return candidate;
+    }
+    return crypto.randomBytes(Math.ceil(size / 2)).toString('hex').slice(0, size);
+}
+
+function extractWebIdAccountKey(cookies) {
+    const a1Match = String(cookies || '').match(/(?:^|;\s*)a1=([^;]+)/i);
+    if (a1Match && a1Match[1] && a1Match[1].trim()) {
+        return `a1:${a1Match[1].trim()}`;
+    }
+    const normalized = String(cookies || '').replace(WEB_ID_COOKIE_PATTERN, '$1webId=').trim();
+    return `hash:${crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16)}`;
+}
+
+function replaceOrAppendWebId(cookies, webId) {
+    if (WEB_ID_COOKIE_PATTERN.test(cookies)) {
+        return cookies.replace(WEB_ID_COOKIE_PATTERN, `$1webId=${webId}`);
+    }
+    const trimmed = cookies.trim().replace(/;+\s*$/, '');
+    return trimmed ? `${trimmed}; webId=${webId}` : `webId=${webId}`;
+}
+
 /**
- * 随机化 cookies 中的 webId
- * webId 是一个 32 位的十六进制字符串
+ * 每 50 次任意请求更换一次随机 webId（与其他模块共享全局计数）
  */
-function randomizeWebId(cookies) {
-    return cookies.replace(/webId=([a-f0-9]+)/i, (match, webId) => {
-        // 生成同位数的随机十六进制字符串
-        const length = webId.length;
-        let randomId = '';
-        for (let i = 0; i < length; i++) {
-            randomId += Math.floor(Math.random() * 16).toString(16);
-        }
-        return `webId=${randomId}`;
-    });
+function applyRotatedWebId(cookies, rotateInterval = WEB_ID_ROTATE_INTERVAL) {
+    if (!cookies || !String(cookies).trim()) return cookies;
+    const rawCookies = String(cookies);
+    const interval = Math.max(1, Math.trunc(rotateInterval));
+    const state = getSharedWebIdState();
+    state.requestCount += 1;
+    if (state.requestCount > interval) {
+        state.requestCount = 1;
+        state.epoch += 1;
+    }
+
+    const accountKey = extractWebIdAccountKey(rawCookies);
+    const existingMatch = rawCookies.match(WEB_ID_COOKIE_PATTERN);
+    const originalWebId = existingMatch && existingMatch[2] ? existingMatch[2].trim() : '';
+    const targetLength = originalWebId.length >= 8 ? originalWebId.length : DEFAULT_WEB_ID_LENGTH;
+    let entry = state.entries.get(accountKey);
+
+    if (!entry) {
+        const initialWebId =
+            state.epoch === 0 && originalWebId.length >= 8
+                ? originalWebId
+                : generateRandomWebId(targetLength, originalWebId || undefined);
+        entry = { epoch: state.epoch, webId: initialWebId };
+        state.entries.set(accountKey, entry);
+    } else if (entry.epoch !== state.epoch) {
+        entry = {
+            epoch: state.epoch,
+            webId: generateRandomWebId(targetLength, entry.webId)
+        };
+        state.entries.set(accountKey, entry);
+    }
+
+    return replaceOrAppendWebId(rawCookies, entry.webId);
+}
+
+/**
+ * 触发风控(300013/429/461)时立即强制更换随机 webId
+ */
+function forceRotateWebId(cookies) {
+    if (!cookies || !String(cookies).trim()) return cookies;
+    const rawCookies = String(cookies);
+    const state = getSharedWebIdState();
+    const accountKey = extractWebIdAccountKey(rawCookies);
+    const existingMatch = rawCookies.match(WEB_ID_COOKIE_PATTERN);
+    const originalWebId = existingMatch && existingMatch[2] ? existingMatch[2].trim() : '';
+    const targetLength = originalWebId.length >= 8 ? originalWebId.length : DEFAULT_WEB_ID_LENGTH;
+    const current = (state.entries.get(accountKey) && state.entries.get(accountKey).webId) || (originalWebId || undefined);
+    const nextWebId = generateRandomWebId(targetLength, current);
+    state.entries.set(accountKey, { epoch: state.epoch, webId: nextWebId });
+    state.requestCount = 0;
+    return replaceOrAppendWebId(rawCookies, nextWebId);
+}
+
+function handleRiskControlIfNeeded(statusCode, result, cookies) {
+    if (statusCode === 429 || statusCode === 461 || (result && result.code === 300013)) {
+        forceRotateWebId(cookies);
+    }
+}
+
+function formatApiError(result, fallback = '未知错误') {
+    const codeTag = result && result.code !== undefined && result.code !== null ? `(${result.code})` : '';
+    return `接口返回错误${codeTag}: ${(result && result.msg) || fallback}`;
 }
 
 function getRequestOptions(url, cookies, method = 'GET', body = null) {
     const urlObj = new URL(url);
     
-    // 随机化 webId
-    const randomizedCookies = randomizeWebId(cookies);
+    // 每 50 次任意请求更换一次随机 webId
+    const rotatedCookies = applyRotatedWebId(cookies);
     
-    const signHeaders = getSignHeaders(url, body, randomizedCookies);
+    const signHeaders = getSignHeaders(url, body, rotatedCookies);
     
     return {
         hostname: urlObj.hostname,
@@ -213,7 +309,7 @@ function getRequestOptions(url, cookies, method = 'GET', body = null) {
             'referer': 'https://pgy.xiaohongshu.com/solar/pre-trade/home',
             'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
             'Content-Type': 'application/json;charset=UTF-8',
-            'Cookie': randomizedCookies,
+            'Cookie': rotatedCookies,
             'Host': urlObj.hostname,
             'Connection': 'keep-alive',
             ...signHeaders
@@ -355,9 +451,11 @@ async function getBloggerInfo(userId, cookies) {
                         }
                     };
                 } else {
-                    return { success: false, message: `接口返回错误: ${result.msg || '未知错误'}` };
+                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                    return { success: false, message: formatApiError(result) };
                 }
             } else {
+                handleRiskControlIfNeeded(response.statusCode, null, cookies);
                 return { success: false, message: `HTTP错误: ${response.statusCode}` };
             }
         } catch (e) {
@@ -466,9 +564,11 @@ async function fetchDataSummary(userId, business, cookies) {
                         };
                     }
                 } else {
-                    return { success: false, message: `接口返回错误: ${result.msg || '未知错误'}` };
+                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                    return { success: false, message: formatApiError(result) };
                 }
             } else {
+                handleRiskControlIfNeeded(response.statusCode, null, cookies);
                 return { success: false, message: `HTTP错误: ${response.statusCode}` };
             }
         } catch (e) {
@@ -514,9 +614,11 @@ async function getFansSummary(userId, cookies) {
                         }
                     };
                 } else {
-                    return { success: false, message: `接口返回错误: ${result.msg || '未知错误'}` };
+                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                    return { success: false, message: formatApiError(result) };
                 }
             } else {
+                handleRiskControlIfNeeded(response.statusCode, null, cookies);
                 return { success: false, message: `HTTP错误: ${response.statusCode}` };
             }
         } catch (e) {
@@ -590,9 +692,11 @@ async function getFansProfile(userId, cookies) {
                         }
                     };
                 } else {
-                    return { success: false, message: `接口返回错误: ${result.msg || '未知错误'}` };
+                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                    return { success: false, message: formatApiError(result) };
                 }
             } else {
+                handleRiskControlIfNeeded(response.statusCode, null, cookies);
                 return { success: false, message: `HTTP错误: ${response.statusCode}` };
             }
         } catch (e) {
@@ -634,9 +738,11 @@ async function getRecentBrands(userId, cookies) {
                         }
                     };
                 } else {
-                    return { success: false, message: `接口返回错误: ${result.msg || '未知错误'}` };
+                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                    return { success: false, message: formatApiError(result) };
                 }
             } else {
+                handleRiskControlIfNeeded(response.statusCode, null, cookies);
                 return { success: false, message: `HTTP错误: ${response.statusCode}` };
             }
         } catch (e) {
@@ -670,11 +776,13 @@ async function getCoreDataCpuv(userId, cookies) {
                             const cpuv = result.data?.sumData?.cpuv || 0;
                             return { success: true, cpuv: Number(cpuv).toFixed(2) };
                         }
-                        return { success: false, message: `接口返回错误: ${result.msg || `code=${result.code}`}` };
+                        handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                        return { success: false, message: formatApiError(result) };
                     }
                     if (response.statusCode === 406) {
                         return { success: false, unavailable: true, message: 'HTTP错误: 406', cpuv: '0.00' };
                     }
+                    handleRiskControlIfNeeded(response.statusCode, null, cookies);
                     return {
                         success: false,
                         message: response.error ? `请求失败: ${response.error}` : `HTTP错误: ${response.statusCode}`
@@ -727,10 +835,14 @@ async function fetchNotesRateByDate(userId, cookies, dateType) {
     const url = `https://pgy.xiaohongshu.com/api/solar/kol/data_v3/notes_rate?userId=${userId}&business=0&noteType=3&dateType=${dateType}&advertiseSwitch=1`;
     const options = getRequestOptions(url, cookies);
     const response = await makeRequest(options);
-    if (response.statusCode !== 200) return { success: false, message: `HTTP错误: ${response.statusCode}` };
+    if (response.statusCode !== 200) {
+        handleRiskControlIfNeeded(response.statusCode, null, cookies);
+        return { success: false, message: `HTTP错误: ${response.statusCode}` };
+    }
     const result = JSON.parse(response.data);
     if (result.success !== true || result.code !== 0) {
-        return { success: false, message: String(result.msg || '笔记数据获取失败') };
+        handleRiskControlIfNeeded(response.statusCode, result, cookies);
+        return { success: false, message: formatApiError(result, '笔记数据获取失败') };
     }
     return { success: true, data: result.data || {} };
 }
@@ -764,10 +876,14 @@ async function getFansHistory(userId, cookies) {
                 const url = `https://pgy.xiaohongshu.com/api/solar/kol/data/${userId}/fans_overall_new_history?dateType=${dateType}&increaseType=1`;
                 const options = getRequestOptions(url, cookies);
                 const response = await makeRequest(options);
-                if (response.statusCode !== 200) return { success: false, message: `HTTP错误: ${response.statusCode}` };
+                if (response.statusCode !== 200) {
+                    handleRiskControlIfNeeded(response.statusCode, null, cookies);
+                    return { success: false, message: `HTTP错误: ${response.statusCode}` };
+                }
                 const result = JSON.parse(response.data);
                 if (result.success !== true || result.code !== 0) {
-                    return { success: false, message: String(result.msg || '粉丝趋势获取失败') };
+                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                    return { success: false, message: formatApiError(result, '粉丝趋势获取失败') };
                 }
                 const raw = result.data || {};
                 const label = labels[dateType];
@@ -792,5 +908,8 @@ module.exports = {
     getFansHistory,
     getRequestOptions,
     makeRequest,
-    getSignHeaders
+    getSignHeaders,
+    applyRotatedWebId,
+    forceRotateWebId,
+    WEB_ID_ROTATE_INTERVAL
 };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Account, CollectionTaskInput, CollectionTaskState } from '../../shared/models'
 import { err, ok } from '../../shared/result'
-import { CollectionService } from './collection-service'
+import { CollectionService, toCollectionViewState } from './collection-service'
 
 const makeAccount = (id: string, cookies: string): Account => ({
   id,
@@ -195,5 +195,54 @@ describe('CollectionService account recovery', () => {
     expect(finalState.failed).toBe(0)
     expect(finalState.targets[0]?.snapshot?.data.name).toBe('达人-target-1')
     expect(finalState.targets[1]?.snapshot?.data.name).toBe('达人-target-2')
+  })
+
+  it('strips heavy snapshot payloads in getViewState while preserving summary preview and full getState', async () => {
+    const sessions = {
+      cancelRefreshes: () => undefined,
+      listInternal: async () => [makeAccount('account-1', 'cookie')],
+      saveUsage: async () => undefined,
+      refreshInternal: async () => err('AUTH_EXPIRED', 'unused')
+    }
+    const service = new CollectionService(sessions, {
+      collect: async () => ({
+        data: {
+          name: '测试达人',
+          fansCount: 123456,
+          location: '上海',
+          picturePrice: 1200,
+          videoPrice: 2600,
+          daily_mValidRawReadFeedNum: 8500,
+          coop_mValidRawReadFeedNum: 4200,
+          extraHeavyBlob: 'x'.repeat(5000)
+        },
+        errors: []
+      })
+    })
+
+    const completed = await runTask(service)
+    expect(completed.status).toBe('completed')
+
+    const fullTarget = service.getState().targets[0]
+    expect(fullTarget?.snapshot?.data.extraHeavyBlob).toHaveLength(5000)
+
+    const viewState = service.getViewState()
+    const viewTarget = viewState.targets[0]
+    expect(viewTarget?.snapshot).toBeUndefined()
+    expect(viewTarget?.hasSnapshot).toBe(true)
+    expect(viewTarget?.snapshotFieldCount).toBe(8)
+    expect(viewTarget?.snapshotPreview).toEqual({
+      fansCount: 123456,
+      location: '上海',
+      picturePrice: 1200,
+      videoPrice: 2600,
+      dailyReadMid: 8500,
+      coopReadMid: 4200
+    })
+
+    const idempotent = toCollectionViewState(viewState).targets[0]
+    expect(idempotent?.hasSnapshot).toBe(true)
+    expect(idempotent?.snapshotFieldCount).toBe(8)
+    expect(idempotent?.snapshotPreview).toEqual(viewTarget?.snapshotPreview)
   })
 })

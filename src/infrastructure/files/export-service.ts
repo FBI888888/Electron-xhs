@@ -1,7 +1,9 @@
 import { dialog } from 'electron'
 import { existsSync } from 'node:fs'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, extname, join } from 'node:path'
+import { Worker } from 'node:worker_threads'
 import * as XLSX from 'xlsx'
 import type {
   BloggerListItem,
@@ -13,6 +15,65 @@ import type {
 import { formatLocalDate, formatLocalTimestamp } from '@shared/date'
 import { projectCollectionAoa } from '@domain/export-projection'
 import { err, ok, type Result } from '@shared/result'
+
+const nodeRequire = createRequire(import.meta.url)
+
+const buildWorkbookBufferInMain = (aoa: unknown[][], sheetName: string): Buffer => {
+  const workbook = XLSX.utils.book_new()
+  const sheet = XLSX.utils.aoa_to_sheet(aoa)
+  XLSX.utils.book_append_sheet(workbook, sheet, sheetName)
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer
+}
+
+const buildWorkbookBufferAsync = (aoa: unknown[][], sheetName: string): Promise<Buffer> => {
+  if (aoa.length <= 150) {
+    return Promise.resolve(buildWorkbookBufferInMain(aoa, sheetName))
+  }
+  let xlsxPath = ''
+  try {
+    xlsxPath = nodeRequire.resolve('xlsx')
+  } catch {
+    return Promise.resolve(buildWorkbookBufferInMain(aoa, sheetName))
+  }
+  return new Promise((resolve) => {
+    const workerScript = `
+      const { parentPort, workerData } = require('node:worker_threads');
+      const XLSX = require(workerData.xlsxPath);
+      const workbook = XLSX.utils.book_new();
+      const sheet = XLSX.utils.aoa_to_sheet(workerData.aoa);
+      XLSX.utils.book_append_sheet(workbook, sheet, workerData.sheetName);
+      const buf = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+      parentPort.postMessage(buf);
+    `
+    let settled = false
+    const fallback = (): void => {
+      if (settled) return
+      settled = true
+      resolve(buildWorkbookBufferInMain(aoa, sheetName))
+    }
+    try {
+      const worker = new Worker(workerScript, {
+        eval: true,
+        workerData: { xlsxPath, aoa, sheetName }
+      })
+      worker.once('message', (payload: Uint8Array) => {
+        if (settled) return
+        settled = true
+        void worker.terminate()
+        resolve(Buffer.from(payload))
+      })
+      worker.once('error', () => {
+        void worker.terminate()
+        fallback()
+      })
+      worker.once('exit', (code) => {
+        if (code !== 0) fallback()
+      })
+    } catch {
+      fallback()
+    }
+  })
+}
 
 const saveAoa = async (
   title: string,
@@ -36,10 +97,8 @@ const saveAoa = async (
 
   try {
     await mkdir(dirname(filePath), { recursive: true })
-    const workbook = XLSX.utils.book_new()
-    const sheet = XLSX.utils.aoa_to_sheet(aoa)
-    XLSX.utils.book_append_sheet(workbook, sheet, sheetName)
-    XLSX.writeFile(workbook, filePath)
+    const buffer = await buildWorkbookBufferAsync(aoa, sheetName)
+    await writeFile(filePath, buffer)
     return ok(filePath)
   } catch (error) {
     return err('INTERNAL', error instanceof Error ? error.message : '导出失败')

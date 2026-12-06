@@ -3,7 +3,7 @@
  * 移植自 Python 版本的 blogger_api.py
  */
 
-const { getRequestOptions, makeRequest } = require('./api');
+const { getRequestOptions, makeRequest, forceRotateWebId } = require('./api');
 
 // 字段到参数的映射
 const FIELD_TO_PARAMS_MAP = {
@@ -99,12 +99,14 @@ async function fetchNotesRate(userId, params, cookies) {
                 
                 return { success: true, data: extractedData };
             } else {
-                return { success: false, message: `接口返回错误: ${result.msg || `code=${result.code}`}` };
+                if (result.code === 300013) forceRotateWebId(cookies);
+                return { success: false, message: `接口返回错误(${result.code ?? ''}): ${result.msg || '未知错误'}` };
             }
         } else if (response.statusCode === 406) {
             // 406表示数据不可用（需允许外层按需重试）
             return { success: false, unavailable: true, message: 'HTTP错误: 406 数据不可用', data: {} };
         } else {
+            if (response.statusCode === 429 || response.statusCode === 461) forceRotateWebId(cookies);
             return {
                 success: false,
                 message: response.error ? `请求失败: ${response.error}` : `HTTP错误: ${response.statusCode}`
@@ -160,11 +162,13 @@ async function fetchCoreData(userId, params, cookies) {
                 
                 return { success: true, data: extractedData };
             } else {
-                return { success: false, message: `接口返回错误: ${result.msg || `code=${result.code}`}` };
+                if (result.code === 300013) forceRotateWebId(cookies);
+                return { success: false, message: `接口返回错误(${result.code ?? ''}): ${result.msg || '未知错误'}` };
             }
         } else if (response.statusCode === 406) {
             return { success: false, unavailable: true, message: 'HTTP错误: 406 数据不可用', data: {} };
         } else {
+            if (response.statusCode === 429 || response.statusCode === 461) forceRotateWebId(cookies);
             return {
                 success: false,
                 message: response.error ? `请求失败: ${response.error}` : `HTTP错误: ${response.statusCode}`

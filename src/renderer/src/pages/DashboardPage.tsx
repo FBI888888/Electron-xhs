@@ -1,12 +1,15 @@
-import { ArrowRight, CheckCircle2, CircleAlert, Clock3, Users } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { ArrowRight, CheckCircle2, CircleAlert, Clock3, Compass, Database, Link2, Send, Users } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { Button } from '@renderer/components/Button'
 import { PageHeader } from '@renderer/components/PageHeader'
 import { StatusBadge } from '@renderer/components/StatusBadge'
 import { useAppStore } from '@renderer/store/app-store'
 
 export const DashboardPage = () => {
+  const navigate = useNavigate()
   const accounts = useAppStore((state) => state.accounts)
   const task = useAppStore((state) => state.task)
+  const outputFilename = useAppStore((state) => state.settings.output.filename)
   const activeAccounts = accounts.filter((account) => account.status === 'active').length
   const progress = task.total > 0 ? Math.round((task.completed / task.total) * 100) : 0
 
@@ -54,12 +57,19 @@ export const DashboardPage = () => {
                 </div>
               </>
             )}
+            <div className="quick-links">
+              <Button variant="primary" icon={<Database size={15} />} onClick={() => navigate('/collection')}>数据采集</Button>
+              <Button icon={<Users size={15} />} onClick={() => navigate('/accounts')}>账号管理</Button>
+              <Button icon={<Compass size={15} />} onClick={() => navigate('/bloggers')}>达人列表</Button>
+              <Button icon={<Link2 size={15} />} onClick={() => navigate('/links')}>链接转换</Button>
+              <Button icon={<Send size={15} />} onClick={() => navigate('/invites')}>批量邀约</Button>
+            </div>
           </article>
           <article className="section-panel">
             <div className="section-heading"><div><span className="eyebrow">建议操作</span><h2>开始前检查</h2></div></div>
             <ul className="check-list">
               <li className={activeAccounts > 0 ? 'is-done' : ''}>至少有一个已验证账号</li>
-              <li className={useAppStore.getState().settings.output.filename ? 'is-done' : ''}>确认导出文件名称</li>
+              <li className={outputFilename.trim() ? 'is-done' : ''}>确认导出文件名称</li>
               <li>根据账号承载能力设置并发与节流</li>
             </ul>
           </article>

@@ -94,6 +94,15 @@ export interface CollectionSettings {
   splitFansProfile: boolean
 }
 
+export interface BloggerSnapshotPreview {
+  fansCount?: number
+  location?: string
+  picturePrice?: number
+  videoPrice?: number
+  dailyReadMid?: number
+  coopReadMid?: number
+}
+
 export interface CollectionTarget {
   id: string
   userId: string
@@ -105,6 +114,9 @@ export interface CollectionTarget {
   statusText: string
   collectedAt?: string
   snapshot?: BloggerSnapshot
+  hasSnapshot?: boolean
+  snapshotFieldCount?: number
+  snapshotPreview?: BloggerSnapshotPreview
   errors: CollectionSubtaskError[]
 }
 

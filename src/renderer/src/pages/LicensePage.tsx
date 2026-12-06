@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Copy, KeyRound, LogOut, RefreshCw, ShieldCheck } from 'lucide-react'
 import { Button } from '@renderer/components/Button'
+import { Dialog } from '@renderer/components/Dialog'
 import { PageHeader } from '@renderer/components/PageHeader'
 import { useAppStore, useToastStore } from '@renderer/store/app-store'
 
@@ -11,9 +12,16 @@ export const LicensePage = () => {
   const pushToast = useToastStore((state) => state.push)
   const [key, setKey] = useState('')
   const [busy, setBusy] = useState(false)
+  const [verifying, setVerifying] = useState(false)
+  const [unbinding, setUnbinding] = useState(false)
+  const [confirmForce, setConfirmForce] = useState(false)
+  const [confirmUnbind, setConfirmUnbind] = useState(false)
 
   const verify = async () => {
-    const result = await window.desktop.license.verify()
+    if (verifying) return
+    setVerifying(true)
+    const result = await window.desktop.license.verify(true)
+    setVerifying(false)
     if (result.ok) {
       setLicense(result.data)
       pushToast({ kind: 'success', title: '授权正常', message: '已完成在线校验' })
@@ -23,6 +31,7 @@ export const LicensePage = () => {
   const activate = async (force = false) => {
     const normalizedKey = key.trim().toUpperCase()
     if (!normalizedKey || busy) return
+    setConfirmForce(false)
     setBusy(true)
     const result = await window.desktop.license.activate(normalizedKey, force)
     setBusy(false)
@@ -33,30 +42,47 @@ export const LicensePage = () => {
       return
     }
     if (!force && (result.error.code === 'CONFLICT' || result.error.message.includes('绑定'))) {
-      const confirmed = window.confirm('该授权码已绑定其他设备，是否解绑原设备并绑定到当前设备？')
-      if (confirmed) await activate(true)
+      setConfirmForce(true)
       return
     }
     pushToast({ kind: 'error', title: '更换失败', message: result.error.message })
   }
 
-  const unbind = async () => {
-    if (!window.confirm('确定解绑当前授权并退出软件吗？')) return
+  const executeUnbind = async () => {
+    if (unbinding) return
+    setUnbinding(true)
     const result = await window.desktop.license.unbind()
+    setUnbinding(false)
     if (result.ok) {
+      setConfirmUnbind(false)
       setLicense(null, '软件未激活')
       await window.desktop.app.quit()
-    } else pushToast({ kind: 'error', title: '解绑失败', message: result.error.message })
+    } else {
+      pushToast({ kind: 'error', title: '解绑失败', message: result.error.message })
+    }
   }
 
   const copy = async (value: string) => {
-    await navigator.clipboard.writeText(value)
-    pushToast({ kind: 'success', title: '已复制', message: '内容已写入剪贴板' })
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      pushToast({ kind: 'success', title: '已复制', message: '内容已写入剪贴板' })
+    } catch {
+      pushToast({ kind: 'error', title: '复制失败', message: '无法写入系统剪贴板' })
+    }
   }
 
   return (
     <div className="page">
-      <PageHeader title="授权信息" description="查看设备授权、存储安全与在线校验状态。" actions={<Button icon={<RefreshCw size={16} />} onClick={() => void verify()}>重新校验</Button>} />
+      <PageHeader
+        title="授权信息"
+        description="查看设备授权、存储安全与在线校验状态。"
+        actions={
+          <Button icon={<RefreshCw size={16} />} loading={verifying} onClick={() => void verify()}>
+            重新校验
+          </Button>
+        }
+      />
       <div className="page-content page-content--scroll license-layout">
         <section className="license-hero">
           <div className="license-hero__icon"><ShieldCheck size={28} /></div>
@@ -64,8 +90,8 @@ export const LicensePage = () => {
           <strong>{license?.daysRemaining ?? 0}<small>剩余天数</small></strong>
         </section>
         <section className="section-panel detail-list">
-          <div><span>授权码</span><code>{license?.licenseKey ?? '—'}</code><button onClick={() => void copy(license?.licenseKey ?? '')}><Copy size={15} /></button></div>
-          <div><span>机器码</span><code>{license?.machineCode ?? '—'}</code><button onClick={() => void copy(license?.machineCode ?? '')}><Copy size={15} /></button></div>
+          <div><span>授权码</span><code>{license?.licenseKey ?? '—'}</code><button type="button" title="复制授权码" onClick={() => void copy(license?.licenseKey ?? '')}><Copy size={15} /></button></div>
+          <div><span>机器码</span><code>{license?.machineCode ?? '—'}</code><button type="button" title="复制机器码" onClick={() => void copy(license?.machineCode ?? '')}><Copy size={15} /></button></div>
           <div><span>本地数据目录</span><code>{appInfo?.dataDirectory ?? '—'}</code></div>
           <div><span>敏感信息保护</span><strong>{appInfo?.security.secretsEncrypted ? '系统加密已启用' : '兼容存储模式'}</strong></div>
           {appInfo?.security.warning && <div className="inline-alert inline-alert--warning">{appInfo.security.warning}</div>}
@@ -86,13 +112,48 @@ export const LicensePage = () => {
             </div>
           </label>
           <div className="card-actions">
-            <Button variant="primary" icon={<RefreshCw size={15} />} disabled={!key.trim() || busy} onClick={() => void activate()}>
+            <Button variant="primary" icon={<RefreshCw size={15} />} loading={busy} disabled={!key.trim()} onClick={() => void activate()}>
               {busy ? '正在验证…' : '验证授权'}
             </Button>
           </div>
         </section>
-        <section className="danger-zone"><div><h3>解绑当前设备</h3><p>解绑后需要重新输入授权码才能进入软件。</p></div><Button variant="danger" icon={<LogOut size={16} />} onClick={() => void unbind()}>解绑并退出</Button></section>
+        <section className="danger-zone">
+          <div><h3>解绑当前设备</h3><p>解绑后需要重新输入授权码才能进入软件。</p></div>
+          <Button variant="danger" icon={<LogOut size={16} />} onClick={() => setConfirmUnbind(true)}>解绑并退出</Button>
+        </section>
       </div>
+
+      <Dialog
+        open={confirmForce}
+        title="强制换绑授权"
+        onClose={() => setConfirmForce(false)}
+        footer={
+          <>
+            <Button onClick={() => setConfirmForce(false)}>取消</Button>
+            <Button variant="primary" loading={busy} onClick={() => void activate(true)}>
+              强制换绑到当前设备
+            </Button>
+          </>
+        }
+      >
+        <p className="muted-copy">该授权码已绑定其他设备，继续操作将自动解绑原设备并绑定到当前设备。确认继续吗？</p>
+      </Dialog>
+
+      <Dialog
+        open={confirmUnbind}
+        title="解绑当前设备"
+        onClose={() => { if (!unbinding) setConfirmUnbind(false) }}
+        footer={
+          <>
+            <Button disabled={unbinding} onClick={() => setConfirmUnbind(false)}>取消</Button>
+            <Button variant="danger" loading={unbinding} onClick={() => void executeUnbind()}>
+              确认解绑并退出
+            </Button>
+          </>
+        }
+      >
+        <p className="muted-copy">确定要解绑当前设备的授权并立即退出软件吗？本机采集数据不会被删除，但下次使用需要重新激活。</p>
+      </Dialog>
     </div>
   )
 }

@@ -19,6 +19,7 @@ import {
   taskInputSchema
 } from '@shared/schemas'
 import { err, ok, toAppError, type Result } from '@shared/result'
+import { toCollectionViewState } from '@application/collection/collection-service'
 import type { Services } from '../services'
 import type { AppPaths } from '@infrastructure/paths/app-paths'
 
@@ -54,7 +55,7 @@ export const registerIpc = (
   ipcMain.handle(IPC.appQuit, () => app.quit())
 
   handle(IPC.licenseInfo, () => ok(services.license.getInfo()))
-  handle(IPC.licenseVerify, () => services.license.verify())
+  handle(IPC.licenseVerify, (force: boolean = false) => services.license.verify(undefined, force))
   handle(IPC.licenseActivate, async (licenseKey: string, force: boolean = false) => {
     const parsed = licenseKeySchema.safeParse(licenseKey)
     if (!parsed.success) return err('INVALID_INPUT', '授权码格式无效')
@@ -139,24 +140,29 @@ export const registerIpc = (
     return ok(selection.filePaths[0] ?? null)
   })
 
+  const asViewResult = (
+    result: Result<ReturnType<Services['collection']['getState']>>
+  ): Result<ReturnType<Services['collection']['getViewState']>> =>
+    result.ok ? ok(toCollectionViewState(result.data)) : result
+
   handle(IPC.collectionImport, () => services.importer.importFirstColumn())
   handle(IPC.collectionStart, async (input: CollectionTaskInput) => {
     const parsed = taskInputSchema.safeParse(input)
     return parsed.success
-      ? guard(() => services.collection.start(parsed.data))
+      ? guard(async () => asViewResult(await services.collection.start(parsed.data)))
       : err('INVALID_INPUT', '采集任务参数无效', { details: parsed.error.message })
   })
   handle(IPC.collectionRetryIncomplete, async (settings: unknown) => {
     const parsed = settingsSchema.safeParse(settings)
     return parsed.success
-      ? guard(() => services.collection.retryIncomplete(parsed.data))
+      ? guard(async () => asViewResult(await services.collection.retryIncomplete(parsed.data)))
       : err('INVALID_INPUT', '采集设置参数无效', { details: parsed.error.message })
   })
-  handle(IPC.collectionPause, () => services.collection.pause())
-  handle(IPC.collectionResume, () => services.collection.resume())
-  handle(IPC.collectionStop, () => services.collection.stop())
-  handle(IPC.collectionClear, () => services.collection.reset())
-  handle(IPC.collectionState, () => ok(services.collection.getState()))
+  handle(IPC.collectionPause, () => asViewResult(services.collection.pause()))
+  handle(IPC.collectionResume, () => asViewResult(services.collection.resume()))
+  handle(IPC.collectionStop, () => asViewResult(services.collection.stop()))
+  handle(IPC.collectionClear, () => asViewResult(services.collection.reset()))
+  handle(IPC.collectionState, () => ok(services.collection.getViewState()))
   handle(IPC.collectionExport, async (includeIncomplete: boolean = false) =>
     services.exporter.exportCollection(
       services.collection.getState(),

@@ -16,7 +16,7 @@ const desktop: DesktopApi = {
   },
   license: {
     getInfo: () => ipcRenderer.invoke(IPC.licenseInfo),
-    verify: () => ipcRenderer.invoke(IPC.licenseVerify),
+    verify: (force = false) => ipcRenderer.invoke(IPC.licenseVerify, force),
     activate: (licenseKey, force = false) => ipcRenderer.invoke(IPC.licenseActivate, licenseKey, force),
     unbind: () => ipcRenderer.invoke(IPC.licenseUnbind),
     onExpired: (listener) => on<string>(IPC.licenseExpired, listener)

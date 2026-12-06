@@ -25,7 +25,8 @@ export class ImportService {
         return ok(text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
       }
 
-      const workbook = XLSX.readFile(filePath)
+      const buffer = await readFile(filePath)
+      const workbook = XLSX.read(buffer, { type: 'buffer' })
       const sheet = workbook.Sheets[workbook.SheetNames[0] ?? '']
       if (!sheet) return err('INVALID_INPUT', 'Excel 中没有可读取的工作表')
       const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' })
@@ -49,17 +50,23 @@ export class ImportService {
     if (!filePath) return ok([])
 
     try {
-      const workbook = XLSX.readFile(filePath)
+      const buffer = await readFile(filePath)
+      const workbook = XLSX.read(buffer, { type: 'buffer' })
       const sheet = workbook.Sheets[workbook.SheetNames[0] ?? '']
       if (!sheet) return err('INVALID_INPUT', 'Excel 中没有可读取的工作表')
       const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' })
+      const normalizeCoopType = (value: unknown): string => {
+        const text = String(value ?? '').trim()
+        if (text === '视频' || text === '视频合作') return '视频合作'
+        return '图文合作'
+      }
       return ok(
         rows
           .map((row) => ({
             id: randomUUID(),
             accountNickname: String(row['账号昵称'] ?? '').trim(),
             profileUrl: String(row['主页url'] ?? '').trim(),
-            cooperationType: String(row['合作类型'] ?? '').trim(),
+            cooperationType: normalizeCoopType(row['合作类型']),
             productName: String(row['产品名称'] ?? '').trim(),
             content: String(row['合作内容'] ?? '').trim(),
             contact: String(row['联系方式'] ?? '').trim(),

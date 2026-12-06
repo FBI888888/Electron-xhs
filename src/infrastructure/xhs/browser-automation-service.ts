@@ -1,4 +1,5 @@
 import { BrowserWindow, session } from 'electron'
+import http from 'node:http'
 import https from 'node:https'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -11,6 +12,20 @@ import { err, ok, type Result } from '@shared/result'
 import { extractBaseProfileUrl, extractProfileUserId } from '@domain/profile-url'
 import type { CookieRepository } from '../persistence/cookie-repository'
 import { buildSignedReplayHeaders } from './pgy-sign'
+import { applyRotatedWebId, forceRotateWebId } from './web-id-rotator'
+
+const readHeaderCaseInsensitive = (
+  headers: Record<string, string | string[]>,
+  target: string
+): string | undefined => {
+  const lower = target.toLowerCase()
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === lower) {
+      return Array.isArray(value) ? value.join('; ') : value
+    }
+  }
+  return undefined
+}
 
 interface CapturedRequest {
   requestId?: number
@@ -56,6 +71,79 @@ const formatResponseFailure = (
   ].filter(Boolean)
   return details.length > 0 ? `${fallback}（${details.join(', ')}）` : fallback
 }
+
+const followShortLinkRedirects = (
+  initialUrl: string,
+  cookies: string,
+  maxHops = 6
+): Promise<string> =>
+  new Promise((resolve) => {
+    let current = initialUrl
+    let hops = 0
+    const step = (): void => {
+      if (hops >= maxHops) {
+        resolve('')
+        return
+      }
+      hops += 1
+      let parsed: URL
+      try {
+        parsed = new URL(current)
+      } catch {
+        resolve('')
+        return
+      }
+      const client = parsed.protocol === 'http:' ? http : https
+      const req = client.request(
+        {
+          hostname: parsed.hostname,
+          port: parsed.port || undefined,
+          path: `${parsed.pathname}${parsed.search}`,
+          method: 'GET',
+          headers: {
+            'user-agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36',
+            accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'accept-language': 'zh-CN,zh;q=0.9',
+            ...(cookies ? { cookie: cookies } : {})
+          },
+          timeout: 5000
+        },
+        (res) => {
+          res.resume()
+          const location = res.headers.location
+          if (location && res.statusCode && res.statusCode >= 300 && res.statusCode < 400) {
+            try {
+              const nextUrl = new URL(location, current).toString()
+              const matched = extractBaseProfileUrl(nextUrl)
+              if (matched) {
+                resolve(matched)
+                return
+              }
+              if (/xiaohongshu\.com\/(?:login|explore\/login)/i.test(nextUrl)) {
+                resolve('')
+                return
+              }
+              current = nextUrl
+              step()
+              return
+            } catch {
+              resolve('')
+              return
+            }
+          }
+          resolve(extractBaseProfileUrl(current))
+        }
+      )
+      req.on('error', () => resolve(''))
+      req.on('timeout', () => {
+        req.destroy()
+        resolve('')
+      })
+      req.end()
+    }
+    step()
+  })
 
 const requestJson = <T>(
   url: URL,
@@ -248,9 +336,15 @@ export class BrowserAutomationService {
     if (!/^https?:\/\/(?:www\.)?xhslink\.com\//i.test(shortUrl)) {
       return err('INVALID_INPUT', '短链接格式无效')
     }
+    const storedCookies = await this.xhsCookies.get()
+    // Fast path: follow HTTP 3xx redirects without spawning a hidden BrowserWindow
+    const fastUrl = await followShortLinkRedirects(shortUrl, storedCookies)
+    if (fastUrl) {
+      return ok({ id: randomUUID(), shortUrl, longUrl: fastUrl, status: 'success' })
+    }
+
     const partition = `memory-link-${Date.now()}-${this.counter++}`
     const linkSession = session.fromPartition(partition, { cache: false })
-    const storedCookies = await this.xhsCookies.get()
     await setCookieHeader(linkSession, 'https://www.xiaohongshu.com', storedCookies)
 
     const window = new BrowserWindow({
@@ -382,10 +476,13 @@ export class BrowserAutomationService {
     const captured = this.capturedBloggerRequest
     if (!captured) return err('CONFLICT', '请先在博主广场完成一次筛选，以捕获查询条件')
     const body = JSON.stringify({ ...captured.body, pageNum: page })
+    const capturedCookie = readHeaderCaseInsensitive(captured.headers, 'cookie')
+    const rotatedCookie = capturedCookie ? applyRotatedWebId(capturedCookie) : undefined
     const headers = buildSignedReplayHeaders({
       url: captured.url,
       capturedHeaders: captured.headers,
-      body
+      body,
+      cookieOverride: rotatedCookie
     })
     const response = await requestJson<Record<string, any>>(
       new URL(captured.url),
@@ -399,6 +496,16 @@ export class BrowserAutomationService {
       const message = formatResponseFailure('达人列表获取失败', statusCode, payload)
       const normalized = message.toLowerCase()
       if (
+        statusCode === 429 ||
+        statusCode === 461 ||
+        payload.code === 300013 ||
+        normalized.includes('安全限制') ||
+        normalized.includes('异常访问')
+      ) {
+        if (capturedCookie) forceRotateWebId(capturedCookie)
+        return err('RATE_LIMITED', message, { retryable: true })
+      }
+      if (
         statusCode === 401 ||
         statusCode === 403 ||
         payload.code === 401 ||
@@ -408,9 +515,6 @@ export class BrowserAutomationService {
         normalized.includes('cookie')
       ) {
         return err('AUTH_EXPIRED', message)
-      }
-      if (statusCode === 429 || payload.code === 300013) {
-        return err('RATE_LIMITED', message, { retryable: true })
       }
       return err('INVALID_RESPONSE', message)
     }
@@ -561,11 +665,12 @@ export class BrowserAutomationService {
       inviteContent: item.content,
       contactInfo: item.contact
     })
+    const rotatedCookie = applyRotatedWebId(account.cookies)
     const headers = buildSignedReplayHeaders({
       url: captured.url,
       capturedHeaders: captured.headers,
       body,
-      cookieOverride: account.cookies
+      cookieOverride: rotatedCookie
     })
     const response = await requestJson<Record<string, any>>(new URL(captured.url), 'POST', headers, body)
     if (!response.ok) return response
@@ -583,6 +688,16 @@ export class BrowserAutomationService {
     if (success) return ok(updated)
     const normalized = message.toLowerCase()
     if (
+      statusCode === 429 ||
+      statusCode === 461 ||
+      payload.code === 300013 ||
+      normalized.includes('安全限制') ||
+      normalized.includes('异常访问')
+    ) {
+      forceRotateWebId(account.cookies)
+      return err('RATE_LIMITED', message, { retryable: true })
+    }
+    if (
       statusCode === 401 ||
       statusCode === 403 ||
       payload.code === 401 ||
@@ -593,9 +708,6 @@ export class BrowserAutomationService {
     ) {
       return err('AUTH_EXPIRED', message)
     }
-    return err(
-      statusCode === 429 || payload.code === 300013 ? 'RATE_LIMITED' : 'INVALID_RESPONSE',
-      message
-    )
+    return err('INVALID_RESPONSE', message)
   }
 }

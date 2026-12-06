@@ -23,6 +23,7 @@ export const App = () => {
   const license = useAppStore((state) => state.license)
   const setLicense = useAppStore((state) => state.setLicense)
   const setAccounts = useAppStore((state) => state.setAccounts)
+  const upsertAccount = useAppStore((state) => state.upsertAccount)
   const setTask = useAppStore((state) => state.setTask)
   const pushToast = useToastStore((state) => state.push)
   const [disclaimerOpen, setDisclaimerOpen] = useState(false)
@@ -41,10 +42,7 @@ export const App = () => {
     })
     const unsubscribeAccount = window.desktop.accounts.onSessionEvent((event) => {
       if (event.accounts) setAccounts(event.accounts)
-      if (event.account) {
-        const current = useAppStore.getState().accounts
-        setAccounts([...current.filter((item) => item.id !== event.account?.id), event.account])
-      }
+      if (event.account) upsertAccount(event.account)
       if (event.operation === 'web-login' && event.stage === 'completed') {
         pushToast({ kind: 'success', title: '网页登录成功', message: event.message })
       }
@@ -57,10 +55,10 @@ export const App = () => {
       unsubscribeLicense()
       unsubscribeAccount()
     }
-  }, [initialize, pushToast, setAccounts, setLicense, setTask])
+  }, [initialize, pushToast, setAccounts, setLicense, setTask, upsertAccount])
 
   useEffect(() => {
-    if (!loading && license && sessionStorage.getItem('disclaimer-accepted') !== 'yes') {
+    if (!loading && license && localStorage.getItem('disclaimer-accepted-v1') !== 'yes') {
       const timer = window.setTimeout(() => setDisclaimerOpen(true), 0)
       return () => window.clearTimeout(timer)
     }
@@ -104,6 +102,7 @@ export const App = () => {
       <Dialog
         open={disclaimerOpen}
         title="软件使用免责声明"
+        dismissible={false}
         onClose={() => undefined}
         footer={
           <>
@@ -111,7 +110,7 @@ export const App = () => {
             <Button
               variant="primary"
               onClick={() => {
-                sessionStorage.setItem('disclaimer-accepted', 'yes')
+                localStorage.setItem('disclaimer-accepted-v1', 'yes')
                 setDisclaimerOpen(false)
               }}
             >

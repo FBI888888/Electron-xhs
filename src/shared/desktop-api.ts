@@ -26,7 +26,7 @@ export interface DesktopApi {
   }
   license: {
     getInfo: () => Promise<Result<LicenseInfo | null>>
-    verify: () => Promise<Result<LicenseInfo>>
+    verify: (force?: boolean) => Promise<Result<LicenseInfo>>
     activate: (licenseKey: string, force?: boolean) => Promise<Result<LicenseInfo>>
     unbind: () => Promise<Result<void>>
     onExpired: (listener: (message: string) => void) => () => void

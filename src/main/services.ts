@@ -14,7 +14,7 @@ import { PgyLoginDriver } from '@infrastructure/xhs/pgy-login-driver'
 import { ImportService } from '@infrastructure/files/import-service'
 import { ExportService } from '@infrastructure/files/export-service'
 import { AccountSessionService } from '@application/accounts/account-session-service'
-import { CollectionService } from '@application/collection/collection-service'
+import { CollectionService, toCollectionViewState } from '@application/collection/collection-service'
 
 export interface Services {
   vault: CredentialVault
@@ -48,9 +48,39 @@ export const createServices = (
     if (window && !window.isDestroyed()) window.webContents.send(IPC.accountsSessionEvent, event)
   })
 
-  collection.subscribe((event: CollectionEvent) => {
+  let pendingStateEvent: CollectionEvent | null = null
+  let stateFlushTimer: NodeJS.Timeout | null = null
+  let lastSentStatus: string | null = null
+
+  const flushPendingState = (): void => {
+    if (stateFlushTimer) {
+      clearTimeout(stateFlushTimer)
+      stateFlushTimer = null
+    }
+    if (!pendingStateEvent) return
+    const eventToSend = pendingStateEvent
+    pendingStateEvent = null
     const window = getMainWindow()
-    if (window && !window.isDestroyed()) window.webContents.send(IPC.collectionEvent, event)
+    if (window && !window.isDestroyed()) {
+      window.webContents.send(IPC.collectionEvent, eventToSend)
+    }
+  }
+
+  collection.subscribe((event: CollectionEvent) => {
+    if (event.type === 'state') {
+      const lightweight: CollectionEvent = { type: 'state', state: toCollectionViewState(event.state) }
+      const statusChanged = event.state.status !== lastSentStatus
+      lastSentStatus = event.state.status
+      pendingStateEvent = lightweight
+      if (statusChanged || event.state.status !== 'running') {
+        flushPendingState()
+      } else if (!stateFlushTimer) {
+        stateFlushTimer = setTimeout(flushPendingState, 100)
+      }
+    } else {
+      const window = getMainWindow()
+      if (window && !window.isDestroyed()) window.webContents.send(IPC.collectionEvent, event)
+    }
 
     if (event.type === 'state' && event.state.status === 'completed') {
       void settings.read().then(async (collectionSettings) => {

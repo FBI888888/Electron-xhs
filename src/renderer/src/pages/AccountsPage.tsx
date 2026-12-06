@@ -30,10 +30,12 @@ const passwordLoginDraft = (): PasswordLoginInput => ({ remark: '', email: '', p
 export const AccountsPage = () => {
   const accounts = useAppStore((state) => state.accounts)
   const setAccounts = useAppStore((state) => state.setAccounts)
+  const upsertAccount = useAppStore((state) => state.upsertAccount)
   const pushToast = useToastStore((state) => state.push)
   const [editing, setEditing] = useState<AccountEditor | null>(null)
   const [loginDraft, setLoginDraft] = useState<PasswordLoginInput | null>(null)
   const [webRemark, setWebRemark] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<AccountView | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [sessionEvent, setSessionEvent] = useState<AccountSessionEvent | null>(null)
   const activeCount = useMemo(
@@ -45,21 +47,9 @@ export const AccountsPage = () => {
     () =>
       window.desktop.accounts.onSessionEvent((event) => {
         setSessionEvent(['failed', 'completed'].includes(event.stage) ? null : event)
-        if (event.accounts) setAccounts(event.accounts)
-        if (event.account) {
-          setAccounts([
-            ...useAppStore.getState().accounts.filter((item) => item.id !== event.account?.id),
-            event.account
-          ])
-        }
       }),
-    [setAccounts]
+    []
   )
-
-  const replaceAccount = (account: AccountView): void => {
-    const current = useAppStore.getState().accounts
-    setAccounts([...current.filter((item) => item.id !== account.id), account])
-  }
 
   const openWebLogin = (): void => setWebRemark('')
 
@@ -112,7 +102,7 @@ export const AccountsPage = () => {
       pushToast({ kind: 'error', title: '账号保存失败', message: result.error.message })
       return
     }
-    replaceAccount(result.data)
+    upsertAccount(result.data)
     setEditing(null)
     pushToast({ kind: 'success', title: '账号已保存', message: result.data.remark })
   }
@@ -136,7 +126,7 @@ export const AccountsPage = () => {
       pushToast({ kind: 'error', title: '密码登录失败', message: result.error.message })
       return
     }
-    replaceAccount(result.data)
+    upsertAccount(result.data)
     setLoginDraft(null)
     pushToast({ kind: 'success', title: '密码登录成功', message: result.data.remark })
   }
@@ -151,7 +141,7 @@ export const AccountsPage = () => {
       pushToast({ kind: 'error', title: '账号检查失败', message: result.error.message })
       return
     }
-    replaceAccount(result.data)
+    upsertAccount(result.data)
     pushToast({ kind: 'success', title: '账号正常', message: result.data.nickname || result.data.remark })
   }
 
@@ -177,18 +167,23 @@ export const AccountsPage = () => {
       pushToast({ kind: 'error', title: 'Cookies 更新失败', message: result.error.message })
       return
     }
-    replaceAccount(result.data)
+    upsertAccount(result.data)
     pushToast({ kind: 'success', title: 'Cookies 已更新', message: result.data.remark })
   }
 
-  const remove = async (accountId: string): Promise<void> => {
-    if (!window.confirm('确定删除这个账号吗？')) return
-    const result = await window.desktop.accounts.remove(accountId)
+  const confirmRemove = async (): Promise<void> => {
+    if (!deleting) return
+    const target = deleting
+    setBusy(`delete:${target.id}`)
+    const result = await window.desktop.accounts.remove(target.id)
+    setBusy(null)
     if (!result.ok) {
       pushToast({ kind: 'error', title: '删除失败', message: result.error.message })
       return
     }
-    setAccounts(accounts.filter((account) => account.id !== accountId))
+    setDeleting(null)
+    setAccounts(useAppStore.getState().accounts.filter((account) => account.id !== target.id))
+    pushToast({ kind: 'success', title: '账号已删除', message: target.remark || '未命名账号' })
   }
 
   return (
@@ -200,14 +195,16 @@ export const AccountsPage = () => {
           <>
             <Button
               icon={<RefreshCw size={16} />}
-              disabled={accounts.length === 0 || busy === 'check-all'}
+              loading={busy === 'check-all'}
+              disabled={accounts.length === 0 || (Boolean(busy) && busy !== 'check-all')}
               onClick={() => void checkAll()}
             >
               检查全部
             </Button>
             <Button
               icon={<LogIn size={16} />}
-              disabled={busy === 'web-login'}
+              loading={busy === 'web-login'}
+              disabled={Boolean(busy) && busy !== 'web-login'}
               onClick={() => void openWebLogin()}
             >
               网页登录
@@ -240,56 +237,60 @@ export const AccountsPage = () => {
           />
         ) : (
           <div className="table-panel">
-            <table className="data-table">
-              <thead>
-                <tr><th>备注</th><th>蒲公英昵称</th><th>状态</th><th>今日使用</th><th>登录凭据</th><th>Cookies</th><th className="align-right">操作</th></tr>
-              </thead>
-              <tbody>
-                {accounts.map((account) => (
-                  <tr key={account.id}>
-                    <td>
-                      <button
-                        className="cell-link"
-                        onClick={() =>
-                          setEditing({
-                            id: account.id,
-                            remark: account.remark,
-                            cookies: '',
-                            email: '',
-                            password: '',
-                            clearCredentials: false
-                          })
-                        }
-                      >
-                        {account.remark || '未命名账号'}
-                      </button>
-                    </td>
-                    <td>{account.nickname || '—'}</td>
-                    <td><StatusBadge status={account.status} /></td>
-                    <td>{account.todayUseCount}</td>
-                    <td>{account.hasCredentials ? account.emailMasked || '已保存' : '未保存'}</td>
-                    <td><code>{account.cookiePreview || '—'}</code></td>
-                    <td>
-                      <div className="row-actions">
-                        <button title="检查" disabled={Boolean(busy)} onClick={() => void check(account.id)}>
-                          <RefreshCw size={16} />
-                        </button>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr><th>备注</th><th>蒲公英昵称</th><th>状态</th><th>今日使用</th><th>登录凭据</th><th>Cookies</th><th className="align-right">操作</th></tr>
+                </thead>
+                <tbody>
+                  {accounts.map((account) => (
+                    <tr key={account.id}>
+                      <td>
                         <button
-                          title={account.hasCredentials ? '更新 Cookies' : '未保存账号密码'}
-                          disabled={Boolean(busy) || !account.hasCredentials}
-                          onClick={() => void refresh(account.id)}
+                          type="button"
+                          className="cell-link"
+                          onClick={() =>
+                            setEditing({
+                              id: account.id,
+                              remark: account.remark,
+                              cookies: '',
+                              email: '',
+                              password: '',
+                              clearCredentials: false
+                            })
+                          }
                         >
-                          <RotateCw size={16} />
+                          {account.remark || '未命名账号'}
                         </button>
-                        <button title="删除" disabled={Boolean(busy)} onClick={() => void remove(account.id)}>
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      </td>
+                      <td>{account.nickname || '—'}</td>
+                      <td><StatusBadge status={account.status} /></td>
+                      <td>{account.todayUseCount}</td>
+                      <td>{account.hasCredentials ? account.emailMasked || '已保存' : '未保存'}</td>
+                      <td><code>{account.cookiePreview || '—'}</code></td>
+                      <td>
+                        <div className="row-actions">
+                          <button type="button" title="检查" disabled={Boolean(busy)} onClick={() => void check(account.id)}>
+                            <RefreshCw size={16} className={busy === `check:${account.id}` ? 'spin' : undefined} />
+                          </button>
+                          <button
+                            type="button"
+                            title={account.hasCredentials ? '更新 Cookies' : '未保存账号密码'}
+                            disabled={Boolean(busy) || !account.hasCredentials}
+                            onClick={() => void refresh(account.id)}
+                          >
+                            <RotateCw size={16} className={busy === `refresh:${account.id}` ? 'spin' : undefined} />
+                          </button>
+                          <button type="button" title="删除" disabled={Boolean(busy)} onClick={() => setDeleting(account)}>
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>
@@ -301,7 +302,12 @@ export const AccountsPage = () => {
         footer={
           <>
             <Button onClick={() => setEditing(null)}>取消</Button>
-            <Button variant="primary" disabled={Boolean(busy)} onClick={() => void saveEditor()}>
+            <Button
+              variant="primary"
+              loading={busy === (editing?.id ?? 'create')}
+              disabled={Boolean(busy) && busy !== (editing?.id ?? 'create')}
+              onClick={() => void saveEditor()}
+            >
               保存账号
             </Button>
           </>
@@ -325,7 +331,7 @@ export const AccountsPage = () => {
         footer={
           <>
             <Button onClick={() => setWebRemark(null)}>取消</Button>
-            <Button variant="primary" disabled={!webRemark?.trim() || busy === 'web-login'} onClick={() => void confirmWebLogin()}>
+            <Button variant="primary" loading={busy === 'web-login'} disabled={!webRemark?.trim()} onClick={() => void confirmWebLogin()}>
               打开登录窗口
             </Button>
           </>
@@ -350,7 +356,7 @@ export const AccountsPage = () => {
         footer={
           <>
             <Button onClick={() => void closePasswordLogin()}>取消</Button>
-            <Button variant="primary" disabled={busy === 'password-login'} onClick={() => void submitPasswordLogin()}>
+            <Button variant="primary" loading={busy === 'password-login'} onClick={() => void submitPasswordLogin()}>
               开始登录
             </Button>
           </>
@@ -364,6 +370,28 @@ export const AccountsPage = () => {
             <p className="muted-copy">登录过程在独立隔离会话中执行；提交后会打开窗口，便于完成验证码或二次验证。</p>
           </div>
         )}
+      </Dialog>
+
+      <Dialog
+        open={Boolean(deleting)}
+        title="删除账号"
+        onClose={() => { if (!busy) setDeleting(null) }}
+        footer={
+          <>
+            <Button disabled={Boolean(busy)} onClick={() => setDeleting(null)}>取消</Button>
+            <Button
+              variant="danger"
+              loading={Boolean(deleting && busy === `delete:${deleting.id}`)}
+              onClick={() => void confirmRemove()}
+            >
+              确认删除
+            </Button>
+          </>
+        }
+      >
+        <p className="muted-copy">
+          确定要删除账号「{deleting?.remark || '未命名账号'}」吗？删除后需要重新登录或手动导入 Cookies。
+        </p>
       </Dialog>
     </div>
   )
