@@ -109,7 +109,31 @@ const BASE_HEADERS = [
   '近30日粉丝增量',
   '近30日粉丝增量幅度',
   '近60日粉丝增量',
-  '近60日粉丝增量幅度'
+  '近60日粉丝增量幅度',
+  '互动率',
+  '互动优于同行',
+  '中位关注量',
+  '近90天互动率',
+  '近90天互动优于同行',
+  '近90天中位关注量',
+  '合作笔记近30天互动率',
+  '合作笔记近30天视频完播率',
+  '合作笔记近90天互动率',
+  '合作笔记近90天视频完播率',
+  '粉丝量变化幅度-同行对比',
+  '人设标签',
+  '常驻出行地区',
+  '博主优势说明',
+  '是否活跃',
+  '数据概览-笔记数据-合作笔记-曝光中位数-同行对比',
+  '数据概览-合作笔记-阅读中位数-同行对比',
+  '数据概览-笔记数据-合作笔记-互动中位数-同行对比',
+  '数据概览-笔记数据-预估互动单价(图文)-同行对比',
+  '数据概览-笔记数据-预估互动单价(视频)-同行对比',
+  '数据概览-笔记数据-预估外溢进店单价(图文)-同行对比',
+  '数据概览-笔记数据-预估外溢进店单价(视频)-同行对比',
+  '数据概览-合作笔记-外溢进店中位数',
+  '数据概览-合作笔记-外溢进店中位数-同行对比'
 ] as const
 
 const FANS_METRIC_HEADERS = [
@@ -161,6 +185,7 @@ export const getPerformanceExportHeaders = (label: string): string[] => {
     `${prefix}-中位分享量`,
     `${prefix}-中位关注量`,
     `${prefix}-互动率`,
+    `${prefix}-视频完播率`,
     `${prefix}-图文3秒阅读率`,
     `${prefix}-千赞笔记比例`,
     `${prefix}-百赞笔记比例`,
@@ -168,7 +193,9 @@ export const getPerformanceExportHeaders = (label: string): string[] => {
     `${prefix}-预估阅读单价`,
     `${prefix}-预估互动单价`
   ]
-  if (label.startsWith('合作笔记-')) headers.push(`${prefix}-外溢进店中位数`)
+  if (label.startsWith('合作笔记-')) {
+    headers.push(`${prefix}-外溢进店中位数`, `${prefix}-预估外溢进店单价`)
+  }
   return headers.concat(
     `${prefix}-阅读量来源-发现页`,
     `${prefix}-阅读量来源-搜索页`,
@@ -256,7 +283,7 @@ const baseValues = (
   valueOrBlank(data['笔记数据-合作笔记-图文+视频-近90天-全流量-外溢进店单价']),
   valueOrBlank(data.activeDayInLast7),
   valueOrBlank(data.responseRate),
-  valueOrBlank(data.fans30GrowthBeyondRate),
+  valueOrBlank(data.fans30GrowthRate ?? data['粉丝指标-粉丝量变化幅度']),
   valueOrBlank(data['头像']),
   valueOrBlank(data['博主优势']),
   valueOrBlank(data['特色标签']),
@@ -314,7 +341,31 @@ const baseValues = (
   valueOrBlank(data['近30日粉丝增量']),
   valueOrBlank(data['近30日粉丝增量幅度']),
   valueOrBlank(data['近60日粉丝增量']),
-  valueOrBlank(data['近60日粉丝增量幅度'])
+  valueOrBlank(data['近60日粉丝增量幅度']),
+  valueOrBlank(data['互动率']),
+  valueOrBlank(data['互动优于同行']),
+  valueOrBlank(data['中位关注量']),
+  valueOrBlank(data['近90天互动率']),
+  valueOrBlank(data['近90天互动优于同行']),
+  valueOrBlank(data['近90天中位关注量']),
+  valueOrBlank(data['合作笔记近30天互动率']),
+  valueOrBlank(data['合作笔记近30天视频完播率']),
+  valueOrBlank(data['合作笔记近90天互动率']),
+  valueOrBlank(data['合作笔记近90天视频完播率']),
+  valueOrBlank(data.fans30GrowthBeyondRate),
+  valueOrBlank(data['人设标签']),
+  valueOrBlank(data['常驻出行地区']),
+  valueOrBlank(data['博主优势说明']),
+  valueOrBlank(data['是否活跃']),
+  valueOrBlank(data.coop_mAccumImpCompare),
+  valueOrBlank(data.coop_mValidRawReadFeedCompare),
+  valueOrBlank(data.coop_mEngagementNumCompare),
+  valueOrBlank(data.estimatePictureEngageCostCompare),
+  valueOrBlank(data.estimateVideoEngageCostCompare),
+  valueOrBlank(data.estimatePictureCpuvCompare),
+  valueOrBlank(data.estimateVideoCpuvCompare),
+  valueOrBlank(data.coop_mCpuvNum),
+  valueOrBlank(data.coop_mCpuvNumCompare)
 ]
 
 const projectCollectionMatrix = (

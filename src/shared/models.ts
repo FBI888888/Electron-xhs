@@ -101,6 +101,8 @@ export interface BloggerSnapshotPreview {
   videoPrice?: number
   dailyReadMid?: number
   coopReadMid?: number
+  dailyInteractionRate?: string
+  coopInteractionRate?: string
 }
 
 export interface CollectionTarget {

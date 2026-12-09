@@ -21,13 +21,25 @@ const toFiniteNumber = (value: unknown): number | undefined => {
   return Number.isFinite(num) ? num : undefined
 }
 
+const toNonEmptyString = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed || undefined
+}
+
 const buildSnapshotPreview = (data: Record<string, unknown>): BloggerSnapshotPreview => ({
   fansCount: toFiniteNumber(data.fansCount),
-  location: typeof data.location === 'string' && data.location ? data.location : undefined,
+  location: toNonEmptyString(data.location),
   picturePrice: toFiniteNumber(data.picturePrice),
   videoPrice: toFiniteNumber(data.videoPrice),
   dailyReadMid: toFiniteNumber(data.daily_mValidRawReadFeedNum),
-  coopReadMid: toFiniteNumber(data.coop_mValidRawReadFeedNum)
+  coopReadMid: toFiniteNumber(data.coop_mValidRawReadFeedNum),
+  dailyInteractionRate:
+    toNonEmptyString(data['互动率']) ??
+    toNonEmptyString(data['数据表现-日常笔记-图文+视频-近30天-全流量-互动率']),
+  coopInteractionRate:
+    toNonEmptyString(data['合作笔记近30天互动率']) ??
+    toNonEmptyString(data['数据表现-合作笔记-图文+视频-近30天-全流量-互动率'])
 })
 
 export const toCollectionViewState = (state: CollectionTaskState): CollectionTaskState => ({

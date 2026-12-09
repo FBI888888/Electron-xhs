@@ -33,8 +33,16 @@ const state: CollectionTaskState = {
           商业笔记数: 0,
           近30天直播场次: 0,
           下一健康等级: 0,
+          fans30GrowthRate: '3.5%',
+          fans30GrowthBeyondRate: '优于95.1%的同行',
+          互动率: '9.3%',
+          近90天互动率: '6.9%',
+          合作笔记近30天互动率: '4.4%',
+          人设标签: '妈妈, 家庭',
           '粉丝画像-性别分布': '男10.00%，女90.00%',
-          '数据表现-日常笔记-图文+视频-近30天-全流量-笔记数': 8
+          '数据表现-日常笔记-图文+视频-近30天-全流量-笔记数': 8,
+          '数据表现-日常笔记-图文+视频-近30天-全流量-互动率': '9.3%',
+          '数据表现-日常笔记-图文+视频-近30天-全流量-视频完播率': '27.1%'
         }
       }
     }
@@ -43,12 +51,14 @@ const state: CollectionTaskState = {
 
 describe('legacy-compatible export projection', () => {
   it('keeps performance column order and cooperation-only column', () => {
-    expect(getPerformanceExportHeaders('日常笔记-图文+视频-近30天-全流量')).not.toContain(
-      '数据表现-日常笔记-图文+视频-近30天-全流量-外溢进店中位数'
-    )
-    expect(getPerformanceExportHeaders('合作笔记-图文+视频-近30天-全流量')).toContain(
-      '数据表现-合作笔记-图文+视频-近30天-全流量-外溢进店中位数'
-    )
+    const dailyHeaders = getPerformanceExportHeaders('日常笔记-图文+视频-近30天-全流量')
+    const coopHeaders = getPerformanceExportHeaders('合作笔记-图文+视频-近30天-全流量')
+    expect(dailyHeaders).toContain('数据表现-日常笔记-图文+视频-近30天-全流量-互动率')
+    expect(dailyHeaders).toContain('数据表现-日常笔记-图文+视频-近30天-全流量-视频完播率')
+    expect(dailyHeaders).not.toContain('数据表现-日常笔记-图文+视频-近30天-全流量-外溢进店中位数')
+    expect(dailyHeaders).not.toContain('数据表现-日常笔记-图文+视频-近30天-全流量-预估外溢进店单价')
+    expect(coopHeaders).toContain('数据表现-合作笔记-图文+视频-近30天-全流量-外溢进店中位数')
+    expect(coopHeaders).toContain('数据表现-合作笔记-图文+视频-近30天-全流量-预估外溢进店单价')
   })
 
   it('projects legacy headers and split fan profile columns', () => {
@@ -69,6 +79,14 @@ describe('legacy-compatible export projection', () => {
     expect(row?.['商业笔记数']).toBe(0)
     expect(row?.['近30天直播场次']).toBe(0)
     expect(row?.['下一健康等级']).toBe(0)
+    expect(row?.['粉丝量变化幅度']).toBe('3.5%')
+    expect(row?.['粉丝量变化幅度-同行对比']).toBe('优于95.1%的同行')
+    expect(row?.['互动率']).toBe('9.3%')
+    expect(row?.['近90天互动率']).toBe('6.9%')
+    expect(row?.['合作笔记近30天互动率']).toBe('4.4%')
+    expect(row?.['人设标签']).toBe('妈妈, 家庭')
+    expect(row?.['数据表现-日常笔记-图文+视频-近30天-全流量-互动率']).toBe('9.3%')
+    expect(row?.['数据表现-日常笔记-图文+视频-近30天-全流量-视频完播率']).toBe('27.1%')
   })
 
   it('always writes a header row and keeps nickname in the correct AOA column', () => {

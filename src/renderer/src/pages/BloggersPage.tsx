@@ -12,6 +12,49 @@ import { useAppStore, useToastStore } from '@renderer/store/app-store'
 const listValue = (value: unknown): string =>
   Array.isArray(value) ? value.map(String).filter(Boolean).join('、') : '—'
 
+const extractContentTags = (raw: Record<string, unknown>): string => {
+  const tags: string[] = []
+  if (Array.isArray(raw.contentTags)) {
+    for (const item of raw.contentTags) {
+      if (item && typeof item === 'object') {
+        const entry = item as { taxonomy1Tag?: unknown; taxonomy2Tags?: unknown }
+        if (typeof entry.taxonomy1Tag === 'string' && entry.taxonomy1Tag.trim()) {
+          tags.push(entry.taxonomy1Tag.trim())
+        }
+        if (Array.isArray(entry.taxonomy2Tags)) {
+          for (const sub of entry.taxonomy2Tags) {
+            if (typeof sub === 'string' && sub.trim()) tags.push(sub.trim())
+          }
+        }
+      } else if (typeof item === 'string' && item.trim()) {
+        tags.push(item.trim())
+      }
+    }
+  }
+  const unique = [...new Set(tags)]
+  if (unique.length > 0) return unique.join('、')
+  return listValue(raw.featureTags)
+}
+
+const computeBloggerInteractionRate = (raw: Record<string, unknown>): string => {
+  const direct = raw.interactionRate ?? raw.interactRate ?? raw.engagementRate
+  if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+    const str = String(direct).trim()
+    return str.endsWith('%') ? str : `${str}%`
+  }
+  const coopRead = Number(raw.readMidCoop30)
+  const coopInter = Number(raw.interMidCoop30)
+  if (Number.isFinite(coopRead) && coopRead > 0 && Number.isFinite(coopInter) && coopInter >= 0) {
+    return `${((coopInter / coopRead) * 100).toFixed(1)}%`
+  }
+  const read = Number(raw.clickMidNum)
+  const inter = Number(raw.mEngagementNum ?? raw.mengagementNum ?? raw.interMidNum)
+  if (Number.isFinite(read) && read > 0 && Number.isFinite(inter) && inter >= 0) {
+    return `${((inter / read) * 100).toFixed(1)}%`
+  }
+  return '—'
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => window.setTimeout(resolve, ms))
 
 type FetchPhase = 'idle' | 'running' | 'paused' | 'stopped' | 'completed'
@@ -65,7 +108,7 @@ const BloggerRow = memo(
       <td><code>https://www.xiaohongshu.com/user/profile/{item.userId}</code></td>
       <td>{item.location || '—'}</td>
       <td>{listValue(item.raw.personalTags)}</td>
-      <td>{listValue(item.raw.featureTags)}</td>
+      <td>{extractContentTags(item.raw)}</td>
       <td>{String(item.raw.gender ?? '—')}</td>
       <td>
         {item.fansCount?.toLocaleString() || '—'}
@@ -73,6 +116,7 @@ const BloggerRow = memo(
       </td>
       <td>{String(item.raw.readMidCoop30 ?? '—')}</td>
       <td>{String(item.raw.interMidCoop30 ?? '—')}</td>
+      <td>{computeBloggerInteractionRate(item.raw)}</td>
       <td>{String(item.raw.mCpuvNum30d ?? item.raw.mcpuvNum30d ?? '—')}</td>
       <td>{item.picturePrice || '—'}</td>
       <td>{item.videoPrice || '—'}</td>
@@ -128,6 +172,7 @@ export const BloggersPage = () => {
         item.userId.toLowerCase().includes(query) ||
         (item.location ?? '').toLowerCase().includes(query) ||
         listValue(item.raw.personalTags).toLowerCase().includes(query) ||
+        extractContentTags(item.raw).toLowerCase().includes(query) ||
         listValue(item.raw.featureTags).toLowerCase().includes(query)
     )
   }, [items, keyword])
@@ -422,7 +467,7 @@ export const BloggersPage = () => {
               <EmptyState title="没有匹配的达人" description="尝试更换搜索关键词。" />
             ) : (
               <table className="data-table">
-                <thead><tr><th>达人</th><th>蒲公英主页</th><th>小红书主页</th><th>归属地</th><th>个人标签</th><th>内容标签</th><th>性别</th><th>粉丝数</th><th>阅读中位数(合作)</th><th>互动中位数(合作)</th><th>外溢进店中位数</th><th>图文报价</th><th>视频报价</th></tr></thead>
+                <thead><tr><th>达人</th><th>蒲公英主页</th><th>小红书主页</th><th>归属地</th><th>个人标签</th><th>内容标签</th><th>性别</th><th>粉丝数</th><th>阅读中位数(合作)</th><th>互动中位数(合作)</th><th>互动率</th><th>外溢进店中位数</th><th>图文报价</th><th>视频报价</th></tr></thead>
                 <tbody>
                   {pagedItems.map((item) => (
                     <BloggerRow key={item.userId} item={item} onOpenDetail={(entry) => void openDetail(entry)} />

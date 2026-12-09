@@ -146,6 +146,48 @@ const collectionDestination = (
 const listValue = (value: unknown): string =>
   Array.isArray(value) ? value.map(String).filter(Boolean).join('、') : ''
 
+const extractContentTagsValue = (raw: Record<string, unknown>): string => {
+  const tags: string[] = []
+  if (Array.isArray(raw.contentTags)) {
+    for (const item of raw.contentTags) {
+      if (item && typeof item === 'object') {
+        const entry = item as { taxonomy1Tag?: unknown; taxonomy2Tags?: unknown }
+        if (typeof entry.taxonomy1Tag === 'string' && entry.taxonomy1Tag.trim()) {
+          tags.push(entry.taxonomy1Tag.trim())
+        }
+        if (Array.isArray(entry.taxonomy2Tags)) {
+          for (const sub of entry.taxonomy2Tags) {
+            if (typeof sub === 'string' && sub.trim()) tags.push(sub.trim())
+          }
+        }
+      } else if (typeof item === 'string' && item.trim()) {
+        tags.push(item.trim())
+      }
+    }
+  }
+  const unique = [...new Set(tags)]
+  return unique.length > 0 ? unique.join('、') : listValue(raw.featureTags)
+}
+
+const computeBloggerRate = (raw: Record<string, unknown>): string => {
+  const direct = raw.interactionRate ?? raw.interactRate ?? raw.engagementRate
+  if (direct !== undefined && direct !== null && String(direct).trim() !== '') {
+    const str = String(direct).trim()
+    return str.endsWith('%') ? str : `${str}%`
+  }
+  const coopRead = Number(raw.readMidCoop30)
+  const coopInter = Number(raw.interMidCoop30)
+  if (Number.isFinite(coopRead) && coopRead > 0 && Number.isFinite(coopInter) && coopInter >= 0) {
+    return `${((coopInter / coopRead) * 100).toFixed(1)}%`
+  }
+  const read = Number(raw.clickMidNum)
+  const inter = Number(raw.mEngagementNum ?? raw.mengagementNum ?? raw.interMidNum)
+  if (Number.isFinite(read) && read > 0 && Number.isFinite(inter) && inter >= 0) {
+    return `${((inter / read) * 100).toFixed(1)}%`
+  }
+  return ''
+}
+
 const linkStatusLabel: Record<LinkConversionItem['status'], string> = {
   pending: '未转换',
   running: '转换中',
@@ -198,12 +240,14 @@ export class ExportService {
         达人昵称: item.name,
         归属地: item.location ?? '',
         个人标签: listValue(item.raw.personalTags),
-        内容标签: listValue(item.raw.featureTags),
+        内容标签: extractContentTagsValue(item.raw),
+        特色标签: listValue(item.raw.featureTags),
         性别: item.raw.gender ?? '',
         粉丝数: item.fansCount ?? 0,
         '粉丝数-万': item.fansCount ? (item.fansCount / 10000).toFixed(2) : 0,
         '阅读中位数(合作)': item.raw.readMidCoop30 ?? 0,
         '互动中位数(合作)': item.raw.interMidCoop30 ?? 0,
+        互动率: computeBloggerRate(item.raw),
         外溢进店中位数: item.raw.mCpuvNum30d ?? item.raw.mcpuvNum30d ?? 0,
         图文报价: item.picturePrice ?? 0,
         视频报价: item.videoPrice ?? 0
@@ -217,11 +261,13 @@ export class ExportService {
         '归属地',
         '个人标签',
         '内容标签',
+        '特色标签',
         '性别',
         '粉丝数',
         '粉丝数-万',
         '阅读中位数(合作)',
         '互动中位数(合作)',
+        '互动率',
         '外溢进店中位数',
         '图文报价',
         '视频报价'

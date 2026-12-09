@@ -416,6 +416,8 @@ export const CollectionPage = () => {
                     <div className="preview-card"><span>视频报价</span><strong>{formatPrice(selected.snapshotPreview.videoPrice)}</strong></div>
                     <div className="preview-card"><span>日常阅读中位</span><strong>{formatCount(selected.snapshotPreview.dailyReadMid)}</strong></div>
                     <div className="preview-card"><span>合作阅读中位</span><strong>{formatCount(selected.snapshotPreview.coopReadMid)}</strong></div>
+                    <div className="preview-card"><span>日常互动率</span><strong>{selected.snapshotPreview.dailyInteractionRate || '—'}</strong></div>
+                    <div className="preview-card"><span>合作互动率</span><strong>{selected.snapshotPreview.coopInteractionRate || '—'}</strong></div>
                   </div>
                 )}
                 <dl>

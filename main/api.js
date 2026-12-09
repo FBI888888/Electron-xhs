@@ -384,19 +384,32 @@ async function getBloggerInfo(userId, cookies) {
                     }
                     const contentTagsStr = contentTags.join(', ');
                     
-                    // 处理个人标签 (contentTags.taxonomy1Tag + featureTags)
-                    let personalTagsList = [];
+                    // 处理个人标签（保留接口原生 personalTags，并去重合并一级内容标签与特色标签）
+                    const personalTagsList = [];
+                    const pushPersonalTag = (tag) => {
+                        const text = typeof tag === 'string' ? tag.trim() : '';
+                        if (text && !personalTagsList.includes(text)) {
+                            personalTagsList.push(text);
+                        }
+                    };
+                    if (Array.isArray(rawData.personalTags)) {
+                        rawData.personalTags.forEach(pushPersonalTag);
+                    }
                     if (rawData.contentTags) {
                         for (const tag of rawData.contentTags) {
-                            if (tag.taxonomy1Tag) {
-                                personalTagsList.push(tag.taxonomy1Tag);
-                            }
+                            pushPersonalTag(tag.taxonomy1Tag);
                         }
                     }
                     if (rawData.featureTags && Array.isArray(rawData.featureTags)) {
-                        personalTagsList = personalTagsList.concat(rawData.featureTags);
+                        rawData.featureTags.forEach(pushPersonalTag);
                     }
                     const personalTagsStr = personalTagsList.join(', ');
+                    const personaTagsStr = Array.isArray(rawData.personalTags)
+                        ? rawData.personalTags.filter(Boolean).join(', ')
+                        : '';
+                    const travelAreasStr = Array.isArray(rawData.travelAreaList)
+                        ? rawData.travelAreaList.filter(Boolean).join('、')
+                        : '';
                     
                     // 处理签约机构
                     const noteSign = rawData.noteSign;
@@ -412,9 +425,11 @@ async function getBloggerInfo(userId, cookies) {
                             gender: rawData.gender || '',
                             redId: rawData.redId || '',
                             location: rawData.location || '',
-                            fansCount: rawData.fansCount || 0,
+                            fansCount: rawData.fansCount || rawData.fansNum || 0,
                             likeCollectCountInfo: rawData.likeCollectCountInfo || 0,
                             personalTags: personalTagsStr,
+                            人设标签: personaTagsStr,
+                            常驻出行地区: travelAreasStr,
                             picturePrice: rawData.picturePrice || 0,
                             videoPrice: rawData.videoPrice || 0,
                             lowerPrice: rawData.lowerPrice || 0,
@@ -427,13 +442,13 @@ async function getBloggerInfo(userId, cookies) {
                             商业笔记数: rawData.businessNoteCount || 0,
                             下一健康等级: rawData.nextLevel ?? '',
                             近30天涨粉数: rawData.fans30GrowthNum || 0,
-                            近30天涨粉率: rawData.fans30GrowthRate || 0,
+                            近30天涨粉率: formatPercentValue(rawData.fans30GrowthRate),
                             预估阅读UV下限: rawData.forecastReadUvLower || 0,
                             预估阅读UV上限: rawData.forecastReadUvUpper || 0,
                             预估人群覆盖率下限: rawData.forecastGroupCoverRateLower || 0,
                             预估人群覆盖率上限: rawData.forecastGroupCoverRateUpper || 0,
                             近90天商家实收: rawData.sellerRealIncomeAmt90d || 0,
-                            '48小时邀约回复率': rawData.inviteReply48hNumRatio || 0,
+                            '48小时邀约回复率': formatPercentValue(rawData.inviteReply48hNumRatio),
                             近30天合作曝光中位数: rawData.accumCoopImpMedinNum30d || 0,
                             '近30天预估CPUV': rawData.estimateCpuv30d || 0,
                             近30天合作笔记数: rawData.coopNoteNum30d || 0,
@@ -447,7 +462,9 @@ async function getBloggerInfo(userId, cookies) {
                             图文阅读中位数: rawData.pictureClickMidNum || 0,
                             图文互动中位数: rawData.pictureInterMidNum || 0,
                             视频阅读中位数: rawData.videoClickMidNum || 0,
-                            视频互动中位数: rawData.videoInterMidNum || 0
+                            视频互动中位数: rawData.videoInterMidNum || 0,
+                            _bloggerClickMidNum: rawData.clickMidNum || 0,
+                            _bloggerInterMidNum: rawData.mEngagementNum || rawData.mengagementNum || rawData.interMidNum || 0
                         }
                     };
                 } else {
@@ -465,26 +482,42 @@ async function getBloggerInfo(userId, cookies) {
 }
 
 /**
- * 获取数据概览
+ * 获取数据概览（日常 + 合作；允许单侧 406 降级保留已成功数据）
  */
 async function getDataSummary(userId, cookies) {
     try {
         // 获取 business=0 的数据（日常笔记）
         const result0 = await fetchDataSummary(userId, 0, cookies);
-        if (!result0.success) {
-            return { success: false, message: `获取日常笔记数据失败: ${result0.message}` };
-        }
-        
         // 获取 business=1 的数据（合作笔记）
         const result1 = await fetchDataSummary(userId, 1, cookies);
-        if (!result1.success) {
-            return { success: false, message: `获取合作笔记数据失败: ${result1.message}` };
+
+        const combined = {
+            ...(result0.success && result0.data ? result0.data : {}),
+            ...(result1.success && result1.data ? result1.data : {})
+        };
+        // 避免合作侧为空串覆盖日常侧已有通用指标
+        if (result0.success && result0.data) {
+            for (const key of ['activeDayInLast7', 'responseRate', 'fans30GrowthRate', 'fans30GrowthBeyondRate']) {
+                if ((combined[key] === '' || combined[key] === 0 || combined[key] === undefined) && result0.data[key]) {
+                    combined[key] = result0.data[key];
+                }
+            }
+        }
+
+        if (!result0.success && !result1.success) {
+            return { success: false, message: `获取数据概览失败: ${result0.message || result1.message}` };
+        }
+        if (!result0.success && !result0.unavailable) {
+            return { success: false, message: `获取日常笔记数据失败: ${result0.message}`, data: combined };
+        }
+        if (!result1.success && !result1.unavailable) {
+            return { success: false, message: `获取合作笔记数据失败: ${result1.message}`, data: combined };
         }
         
         return {
             success: true,
             message: '数据概览采集成功',
-            data: { ...result0.data, ...result1.data }
+            data: combined
         };
     } catch (e) {
         return { success: false, message: `数据概览采集异常: ${e.message}` };
@@ -495,6 +528,46 @@ function formatPeerCompare(value) {
     const num = Number(value);
     if (!Number.isFinite(num) || num === 0) return '';
     return `优于${num}%的同行`;
+}
+
+function formatPercentValue(value) {
+    if (value === null || value === undefined) return '';
+    const str = String(value).trim();
+    if (!str || str === '-' || str === '--') return '';
+    if (str.endsWith('%')) return str;
+    const num = Number(str);
+    if (!Number.isFinite(num)) return str;
+    return `${str}%`;
+}
+
+function formatRatioPercent(value, digits = 1) {
+    if (value === null || value === undefined || value === '') return '';
+    const num = Number(value);
+    if (!Number.isFinite(num)) return '';
+    return `${(num * 100).toFixed(digits)}%`;
+}
+
+function roundCost(value) {
+    if (value === null || value === undefined || value === '') return 0;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 0;
+    return Number(num.toFixed(2));
+}
+
+function resolveInteractionRateFromNotesRate(rawData) {
+    const direct =
+        rawData.interactionRate ??
+        rawData.interactRate ??
+        rawData.engagementRate ??
+        rawData.mEngagementRate;
+    const formatted = formatPercentValue(direct);
+    if (formatted) return formatted;
+    const read = Number(rawData.readMedian);
+    const engage = Number(rawData.mEngagementNum ?? rawData.mengagementNum ?? rawData.interactionMedian);
+    if (Number.isFinite(read) && read > 0 && Number.isFinite(engage) && engage >= 0) {
+        return `${((engage / read) * 100).toFixed(1)}%`;
+    }
+    return '';
 }
 
 async function fetchDataSummary(userId, business, cookies) {
@@ -509,17 +582,24 @@ async function fetchDataSummary(userId, business, cookies) {
                 const result = JSON.parse(response.data);
                 if (result.code === 0 && result.success) {
                     const rawData = result.data || {};
+                    const commonFields = {
+                        activeDayInLast7: rawData.activeDayInLast7 ?? 0,
+                        responseRate: formatPercentValue(rawData.responseRate),
+                        fans30GrowthRate: formatPercentValue(rawData.fans30GrowthRate),
+                        fans30GrowthBeyondRate: formatPeerCompare(rawData.fans30GrowthBeyondRate),
+                    };
                     
                     if (business === 0) {
                         // 日常笔记数据
                         const noteTypeList = rawData.noteType || [];
                         const noteTypeStr = noteTypeList.map(item => 
-                            `${item.contentTag || ''}(${item.percent || ''})`
+                            `${item.contentTag || ''}(${formatPercentValue(item.percent)})`
                         ).join(', ');
                         
                         return {
                             success: true,
                             data: {
+                                ...commonFields,
                                 noteNumber: rawData.noteNumber || 0,
                                 noteType: noteTypeStr,
                                 dateKey: rawData.dateKey || '',
@@ -530,11 +610,13 @@ async function fetchDataSummary(userId, business, cookies) {
                                 daily_mValidRawReadFeedCompare: formatPeerCompare(rawData.mValidRawReadFeedCompare),
                                 daily_mEngagementNumCompare: formatPeerCompare(rawData.mEngagementNumCompare),
                                 博主优势: rawData.kolAdvantage || '',
+                                博主优势说明: rawData.kolAdvantageHover || '',
                                 合作行业名称: Array.isArray(rawData.tradeNames) ? rawData.tradeNames.join('、') : '',
                                 邀约次数: rawData.inviteNum || 0,
                                 图文案例数: rawData.pictureCase || 0,
                                 视频案例数: rawData.videoCase || 0,
-                                是否易合作: rawData.easyConnect ? '是' : '否'
+                                是否易合作: rawData.easyConnect ? '是' : '否',
+                                是否活跃: rawData.isActive ? '是' : '否'
                             }
                         };
                     } else {
@@ -542,24 +624,31 @@ async function fetchDataSummary(userId, business, cookies) {
                         return {
                             success: true,
                             data: {
+                                ...commonFields,
                                 coop_mAccumImpNum: rawData.mAccumImpNum || 0,
                                 coop_mValidRawReadFeedNum: rawData.mValidRawReadFeedNum || 0,
                                 coop_mEngagementNum: rawData.mEngagementNum || 0,
-                                estimatePictureCpm: rawData.estimatePictureCpm || 0,
-                                estimateVideoCpm: rawData.estimateVideoCpm || 0,
+                                coop_mAccumImpCompare: formatPeerCompare(rawData.mAccumImpCompare),
+                                coop_mValidRawReadFeedCompare: formatPeerCompare(rawData.mValidRawReadFeedCompare),
+                                coop_mEngagementNumCompare: formatPeerCompare(rawData.mEngagementNumCompare),
+                                estimatePictureCpm: roundCost(rawData.estimatePictureCpm),
+                                estimateVideoCpm: roundCost(rawData.estimateVideoCpm),
                                 estimatePictureCpmCompare: formatPeerCompare(rawData.estimatePictureCpmCompare),
                                 estimateVideoCpmCompare: formatPeerCompare(rawData.estimateVideoCpmCompare),
-                                picReadCost: rawData.picReadCost || 0,
-                                videoReadCostV2: rawData.videoReadCostV2 || 0,
+                                picReadCost: roundCost(rawData.picReadCost),
+                                videoReadCostV2: roundCost(rawData.videoReadCostV2),
                                 picReadCostCompare: formatPeerCompare(rawData.picReadCostCompare),
                                 videoReadCostCompare: formatPeerCompare(rawData.videoReadCostCompare),
-                                estimatePictureEngageCost: rawData.estimatePictureEngageCost || 0,
-                                estimateVideoEngageCost: rawData.estimateVideoEngageCost || 0,
-                                estimatePictureCpuv: rawData.estimatePictureCpuv || 0,
-                                estimateVideoCpuv: rawData.estimateVideoCpuv || 0,
-                                activeDayInLast7: rawData.activeDayInLast7 || 0,
-                                responseRate: rawData.responseRate || '',
-                                fans30GrowthBeyondRate: rawData.fans30GrowthBeyondRate || '',
+                                estimatePictureEngageCost: roundCost(rawData.estimatePictureEngageCost),
+                                estimateVideoEngageCost: roundCost(rawData.estimateVideoEngageCost),
+                                estimatePictureEngageCostCompare: formatPeerCompare(rawData.estimatePictureEngageCostCompare),
+                                estimateVideoEngageCostCompare: formatPeerCompare(rawData.estimateVideoEngageCostCompare),
+                                estimatePictureCpuv: roundCost(rawData.estimatePictureCpuv),
+                                estimateVideoCpuv: roundCost(rawData.estimateVideoCpuv),
+                                estimatePictureCpuvCompare: formatPeerCompare(rawData.estimatePictureCpuvCompare),
+                                estimateVideoCpuvCompare: formatPeerCompare(rawData.estimateVideoCpuvCompare),
+                                coop_mCpuvNum: rawData.mCpuvNum || 0,
+                                coop_mCpuvNumCompare: formatPeerCompare(rawData.mCpuvNumCompare),
                             }
                         };
                     }
@@ -567,6 +656,8 @@ async function fetchDataSummary(userId, business, cookies) {
                     handleRiskControlIfNeeded(response.statusCode, result, cookies);
                     return { success: false, message: formatApiError(result) };
                 }
+            } else if (response.statusCode === 406) {
+                return { success: false, unavailable: true, message: 'HTTP错误: 406' };
             } else {
                 handleRiskControlIfNeeded(response.statusCode, null, cookies);
                 return { success: false, message: `HTTP错误: ${response.statusCode}` };
@@ -645,9 +736,10 @@ async function getFansProfile(userId, cookies) {
                     
                     // 处理性别分布
                     const gender = rawData.gender || {};
-                    const malePercent = (gender.male || 0) * 100;
-                    const femalePercent = (gender.female || 0) * 100;
-                    const genderStr = `男${malePercent.toFixed(2)}%，女${femalePercent.toFixed(2)}%`;
+                    const hasGender = gender.male != null || gender.female != null;
+                    const malePercent = (Number(gender.male) || 0) * 100;
+                    const femalePercent = (Number(gender.female) || 0) * 100;
+                    const genderStr = hasGender ? `男${malePercent.toFixed(2)}%，女${femalePercent.toFixed(2)}%` : '';
                     
                     // 处理年龄分布
                     const ages = rawData.ages || [];
@@ -815,26 +907,32 @@ async function getCoreDataCpuv(userId, cookies) {
 function mapNotesRateFields(rawData, prefix = '') {
     const page = rawData.pagePercentVo || {};
     const fields = {
-        百赞笔记占比: rawData.hundredLikePercent || '',
-        千赞笔记占比: rawData.thousandLikePercent || '',
-        视频完播率: rawData.videoFullViewRate || '',
-        图文3秒阅读率: rawData.picture3sViewRate || '',
-        点赞中位数: rawData.likeMedian || 0,
-        收藏中位数: rawData.collectMedian || 0,
-        评论中位数: rawData.commentMedian || 0,
-        分享中位数: rawData.shareMedian || 0,
-        '曝光来源-发现页': page.impHomefeedPercent || 0,
-        '曝光来源-搜索': page.impSearchPercent || 0,
-        '曝光来源-关注': page.impFollowPercent || 0
+        互动率: resolveInteractionRateFromNotesRate(rawData),
+        互动优于同行: formatPeerCompare(rawData.interactionBeyondRate),
+        百赞笔记占比: formatPercentValue(rawData.hundredLikePercent),
+        千赞笔记占比: formatPercentValue(rawData.thousandLikePercent),
+        视频完播率: formatPercentValue(rawData.videoFullViewRate),
+        图文3秒阅读率: formatPercentValue(rawData.picture3sViewRate),
+        点赞中位数: rawData.likeMedian ?? 0,
+        收藏中位数: rawData.collectMedian ?? 0,
+        评论中位数: rawData.commentMedian ?? 0,
+        分享中位数: rawData.shareMedian ?? 0,
+        中位关注量: rawData.mfollowCnt ?? rawData.mFollowCnt ?? 0,
+        '曝光来源-发现页': formatRatioPercent(page.impHomefeedPercent),
+        '曝光来源-搜索': formatRatioPercent(page.impSearchPercent),
+        '曝光来源-关注': formatRatioPercent(page.impFollowPercent)
     };
     if (!prefix) return fields;
     return Object.fromEntries(Object.entries(fields).map(([key, value]) => [prefix + key, value]));
 }
 
-async function fetchNotesRateByDate(userId, cookies, dateType) {
-    const url = `https://pgy.xiaohongshu.com/api/solar/kol/data_v3/notes_rate?userId=${userId}&business=0&noteType=3&dateType=${dateType}&advertiseSwitch=1`;
+async function fetchNotesRateByDate(userId, cookies, dateType, business = 0) {
+    const url = `https://pgy.xiaohongshu.com/api/solar/kol/data_v3/notes_rate?userId=${userId}&business=${business}&noteType=3&dateType=${dateType}&advertiseSwitch=1`;
     const options = getRequestOptions(url, cookies);
     const response = await makeRequest(options);
+    if (response.statusCode === 406) {
+        return { success: false, unavailable: true, message: 'HTTP错误: 406' };
+    }
     if (response.statusCode !== 200) {
         handleRiskControlIfNeeded(response.statusCode, null, cookies);
         return { success: false, message: `HTTP错误: ${response.statusCode}` };
@@ -850,16 +948,31 @@ async function fetchNotesRateByDate(userId, cookies, dateType) {
 async function getNotesRate(userId, cookies) {
     return withRetry(async () => {
         try {
-            const r30 = await fetchNotesRateByDate(userId, cookies, 1);
-            if (!r30.success) return r30;
-            const r90 = await fetchNotesRateByDate(userId, cookies, 2);
+            const [r30, r90, coop30, coop90] = await Promise.all([
+                fetchNotesRateByDate(userId, cookies, 1, 0),
+                fetchNotesRateByDate(userId, cookies, 2, 0),
+                fetchNotesRateByDate(userId, cookies, 1, 1),
+                fetchNotesRateByDate(userId, cookies, 2, 1)
+            ]);
+            const data = {
+                ...(r30.success ? mapNotesRateFields(r30.data) : {}),
+                ...(r90.success ? mapNotesRateFields(r90.data, '近90天') : {}),
+                ...(coop30.success ? {
+                    合作笔记近30天互动率: resolveInteractionRateFromNotesRate(coop30.data),
+                    合作笔记近30天视频完播率: formatPercentValue(coop30.data.videoFullViewRate)
+                } : {}),
+                ...(coop90.success ? {
+                    合作笔记近90天互动率: resolveInteractionRateFromNotesRate(coop90.data),
+                    合作笔记近90天视频完播率: formatPercentValue(coop90.data.videoFullViewRate)
+                } : {})
+            };
+            if (!r30.success && !r90.success && !coop30.success && !coop90.success) {
+                return r30;
+            }
             return {
                 success: true,
                 message: '笔记数据采集成功',
-                data: {
-                    ...mapNotesRateFields(r30.data),
-                    ...(r90.success ? mapNotesRateFields(r90.data, '近90天') : {})
-                }
+                data
             };
         } catch (e) {
             return { success: false, message: `请求异常: ${e.message}` };
@@ -911,5 +1024,8 @@ module.exports = {
     getSignHeaders,
     applyRotatedWebId,
     forceRotateWebId,
+    formatPercentValue,
+    formatRatioPercent,
+    resolveInteractionRateFromNotesRate,
     WEB_ID_ROTATE_INTERVAL
 };

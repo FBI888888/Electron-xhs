@@ -214,6 +214,8 @@ describe('CollectionService account recovery', () => {
           videoPrice: 2600,
           daily_mValidRawReadFeedNum: 8500,
           coop_mValidRawReadFeedNum: 4200,
+          互动率: '9.3%',
+          合作笔记近30天互动率: '4.4%',
           extraHeavyBlob: 'x'.repeat(5000)
         },
         errors: []
@@ -230,19 +232,21 @@ describe('CollectionService account recovery', () => {
     const viewTarget = viewState.targets[0]
     expect(viewTarget?.snapshot).toBeUndefined()
     expect(viewTarget?.hasSnapshot).toBe(true)
-    expect(viewTarget?.snapshotFieldCount).toBe(8)
+    expect(viewTarget?.snapshotFieldCount).toBe(10)
     expect(viewTarget?.snapshotPreview).toEqual({
       fansCount: 123456,
       location: '上海',
       picturePrice: 1200,
       videoPrice: 2600,
       dailyReadMid: 8500,
-      coopReadMid: 4200
+      coopReadMid: 4200,
+      dailyInteractionRate: '9.3%',
+      coopInteractionRate: '4.4%'
     })
 
     const idempotent = toCollectionViewState(viewState).targets[0]
     expect(idempotent?.hasSnapshot).toBe(true)
-    expect(idempotent?.snapshotFieldCount).toBe(8)
+    expect(idempotent?.snapshotFieldCount).toBe(10)
     expect(idempotent?.snapshotPreview).toEqual(viewTarget?.snapshotPreview)
   })
 })
