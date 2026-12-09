@@ -323,12 +323,12 @@ function sleep(ms) {
 }
 
 /**
- * 带重试机制的请求包装函数
+ * 带重试机制的请求包装函数（仅重试瞬时网络/风控错误，不对 HTTP 406 无数据做无意义长等待重试）
  * @param {Function} requestFn - 请求函数
  * @param {number} maxRetries - 最大重试次数
- * @param {number} retryDelay - 重试延迟(ms)
+ * @param {number} retryDelay - 初始重试延迟(ms)
  */
-async function withRetry(requestFn, maxRetries = 3, retryDelay = 500) {
+async function withRetry(requestFn, maxRetries = 2, retryDelay = 300) {
     let lastResult = null;
     
     for (let retryCount = 0; retryCount < maxRetries; retryCount++) {
@@ -340,13 +340,15 @@ async function withRetry(requestFn, maxRetries = 3, retryDelay = 500) {
             return result;
         }
         
-        // 如果是406错误（数据不可用），进行重试
-        if (result.message && result.message.includes('406')) {
-            if (retryCount < maxRetries - 1) {
-                console.log(`[API] 406错误重试 ${retryCount + 1}/${maxRetries}`);
-                await sleep(retryDelay);
-                continue;
-            }
+        // HTTP 406 表示该博主该维度无数据，不再重试浪费时间
+        if (result.unavailable || (result.message && result.message.includes('406'))) {
+            break;
+        }
+
+        // 仅对明确标记为瞬时可重试的错误（超时/网络抖动/300013/429/461 已轮换 webId）进行快速退避重试
+        if (result.retryable && retryCount < maxRetries - 1) {
+            await sleep(retryDelay * (retryCount + 1));
+            continue;
         }
         
         // 其他错误不重试
@@ -468,28 +470,30 @@ async function getBloggerInfo(userId, cookies) {
                         }
                     };
                 } else {
+                    const retryable = result.code === 300013;
                     handleRiskControlIfNeeded(response.statusCode, result, cookies);
-                    return { success: false, message: formatApiError(result) };
+                    return { success: false, retryable, message: formatApiError(result) };
                 }
             } else {
+                const retryable = response.statusCode === 0 || response.statusCode === 429 || response.statusCode === 461;
                 handleRiskControlIfNeeded(response.statusCode, null, cookies);
-                return { success: false, message: `HTTP错误: ${response.statusCode}` };
+                return { success: false, retryable, message: response.error ? `请求失败: ${response.error}` : `HTTP错误: ${response.statusCode}` };
             }
         } catch (e) {
-            return { success: false, message: `请求异常: ${e.message}` };
+            return { success: false, retryable: true, message: `请求异常: ${e.message}` };
         }
     });
 }
 
 /**
- * 获取数据概览（日常 + 合作；允许单侧 406 降级保留已成功数据）
+ * 获取数据概览（日常 + 合作并发抓取；允许单侧 406 降级保留已成功数据）
  */
 async function getDataSummary(userId, cookies) {
     try {
-        // 获取 business=0 的数据（日常笔记）
-        const result0 = await fetchDataSummary(userId, 0, cookies);
-        // 获取 business=1 的数据（合作笔记）
-        const result1 = await fetchDataSummary(userId, 1, cookies);
+        const [result0, result1] = await Promise.all([
+            fetchDataSummary(userId, 0, cookies),
+            fetchDataSummary(userId, 1, cookies)
+        ]);
 
         const combined = {
             ...(result0.success && result0.data ? result0.data : {}),
@@ -980,34 +984,59 @@ async function getNotesRate(userId, cookies) {
     });
 }
 
-async function getFansHistory(userId, cookies) {
+async function fetchFansHistoryByDate(userId, cookies, dateType) {
+    const labels = { 1: '近30日', 2: '近60日' };
     return withRetry(async () => {
         try {
-            const labels = { 1: '近30日', 2: '近60日' };
-            const data = {};
-            for (const dateType of [1, 2]) {
-                const url = `https://pgy.xiaohongshu.com/api/solar/kol/data/${userId}/fans_overall_new_history?dateType=${dateType}&increaseType=1`;
-                const options = getRequestOptions(url, cookies);
-                const response = await makeRequest(options);
-                if (response.statusCode !== 200) {
-                    handleRiskControlIfNeeded(response.statusCode, null, cookies);
-                    return { success: false, message: `HTTP错误: ${response.statusCode}` };
-                }
-                const result = JSON.parse(response.data);
-                if (result.success !== true || result.code !== 0) {
-                    handleRiskControlIfNeeded(response.statusCode, result, cookies);
-                    return { success: false, message: formatApiError(result, '粉丝趋势获取失败') };
-                }
-                const raw = result.data || {};
-                const label = labels[dateType];
-                data[`${label}粉丝增量`] = raw.fansNumInc ?? '';
-                data[`${label}粉丝增量幅度`] = raw.fansNumIncRate != null ? `${(Number(raw.fansNumIncRate) * 100).toFixed(2)}%` : '';
+            const url = `https://pgy.xiaohongshu.com/api/solar/kol/data/${userId}/fans_overall_new_history?dateType=${dateType}&increaseType=1`;
+            const options = getRequestOptions(url, cookies);
+            const response = await makeRequest(options);
+            if (response.statusCode === 406) {
+                return { success: false, unavailable: true, message: 'HTTP错误: 406' };
             }
-            return { success: true, message: '粉丝趋势采集成功', data };
+            if (response.statusCode !== 200) {
+                const retryable = response.statusCode === 0 || response.statusCode === 429 || response.statusCode === 461;
+                handleRiskControlIfNeeded(response.statusCode, null, cookies);
+                return { success: false, retryable, message: response.error ? `请求失败: ${response.error}` : `HTTP错误: ${response.statusCode}` };
+            }
+            const result = JSON.parse(response.data);
+            if (result.success !== true || result.code !== 0) {
+                const retryable = result.code === 300013;
+                handleRiskControlIfNeeded(response.statusCode, result, cookies);
+                return { success: false, retryable, message: formatApiError(result, '粉丝趋势获取失败') };
+            }
+            const raw = result.data || {};
+            const label = labels[dateType];
+            return {
+                success: true,
+                data: {
+                    [`${label}粉丝增量`]: raw.fansNumInc ?? '',
+                    [`${label}粉丝增量幅度`]: raw.fansNumIncRate != null ? `${(Number(raw.fansNumIncRate) * 100).toFixed(2)}%` : ''
+                }
+            };
         } catch (e) {
-            return { success: false, message: `请求异常: ${e.message}` };
+            return { success: false, retryable: true, message: `请求异常: ${e.message}` };
         }
     });
+}
+
+async function getFansHistory(userId, cookies) {
+    const [r30, r60] = await Promise.all([
+        fetchFansHistoryByDate(userId, cookies, 1),
+        fetchFansHistoryByDate(userId, cookies, 2)
+    ]);
+    const data = {
+        ...(r30.success ? r30.data : {}),
+        ...(r60.success ? r60.data : {})
+    };
+    if (!r30.success && !r60.success) {
+        return r30;
+    }
+    const fatal = [r30, r60].find((item) => !item.success && !item.unavailable);
+    if (fatal) {
+        return { success: false, message: fatal.message, data };
+    }
+    return { success: true, message: '粉丝趋势采集成功', data };
 }
 
 module.exports = {
@@ -1027,5 +1056,6 @@ module.exports = {
     formatPercentValue,
     formatRatioPercent,
     resolveInteractionRateFromNotesRate,
+    mapNotesRateFields,
     WEB_ID_ROTATE_INTERVAL
 };

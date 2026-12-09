@@ -8,6 +8,10 @@ const api = require('../../../main/api.js') as {
   formatRatioPercent: (v: unknown, digits?: number) => string
   resolveInteractionRateFromNotesRate: (raw: Record<string, unknown>) => string
 }
+const perfApi = require('../../../main/performanceApi.js') as {
+  classifySubBucket: (allRaw: Record<string, unknown> | undefined, noteType: number) => string
+  buildZeroBucketData: (params: { business: number | string; noteType: number; dateType: number }) => Record<string, unknown>
+}
 
 describe('PGY field formatting and enrichment', () => {
   it('formats percent and ratio helpers safely and idempotently', () => {
@@ -79,5 +83,29 @@ describe('PGY field formatting and enrichment', () => {
     expect(merged['数据表现-合作笔记-图文+视频-近30天-全流量-互动率']).toBe('4.3%')
     expect(merged._bloggerClickMidNum).toBeUndefined()
     expect(merged._bloggerInterMidNum).toBeUndefined()
+  })
+
+  it('classifies zero-note and single-type sub-buckets accurately to avoid redundant requests', () => {
+    // 全部 0 笔记 -> 图文与视频都跳过
+    expect(perfApi.classifySubBucket({ noteNumber: 0, videoNoteNumber: 0 }, 1)).toBe('zero')
+    expect(perfApi.classifySubBucket({ noteNumber: 0, videoNoteNumber: 0 }, 2)).toBe('zero')
+
+    // 纯图文(7 篇全图文，0 篇视频) -> 图文复用 all，视频置 0 跳过
+    expect(perfApi.classifySubBucket({ noteNumber: 7, videoNoteNumber: 0 }, 1)).toBe('same_as_all')
+    expect(perfApi.classifySubBucket({ noteNumber: 7, videoNoteNumber: 0 }, 2)).toBe('zero')
+
+    // 纯视频(7 篇全视频，0 篇图文) -> 图文置 0 跳过，视频复用 all
+    expect(perfApi.classifySubBucket({ noteNumber: 7, videoNoteNumber: 7 }, 1)).toBe('zero')
+    expect(perfApi.classifySubBucket({ noteNumber: 7, videoNoteNumber: 7 }, 2)).toBe('same_as_all')
+
+    // 混合(5 篇中 2 篇视频 3 篇图文) -> 都需要实际请求
+    expect(perfApi.classifySubBucket({ noteNumber: 5, videoNoteNumber: 2 }, 1)).toBe('fetch')
+    expect(perfApi.classifySubBucket({ noteNumber: 5, videoNoteNumber: 2 }, 2)).toBe('fetch')
+
+    // 零笔记占位字段完整（合作笔记含外溢字段）
+    const zeroCoop = perfApi.buildZeroBucketData({ business: 1, noteType: 1, dateType: 1 })
+    expect(zeroCoop['数据表现-合作笔记-图文-近30天-全流量-笔记数']).toBe(0)
+    expect(zeroCoop['数据表现-合作笔记-图文-近30天-全流量-互动率']).toBe('0.0%')
+    expect(zeroCoop['数据表现-合作笔记-图文-近30天-全流量-预估外溢进店单价']).toBe('0.00')
   })
 })

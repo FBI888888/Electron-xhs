@@ -414,7 +414,6 @@ export class CollectionService {
 
       if (recoveryError.code === 'RATE_LIMITED') {
         this.log('warning', `账号 ${account.remark || account.nickname} 触发风控或频率限制，正在更换 webId 并尝试恢复`)
-        await wait(1500)
       }
 
       if (recoveryError.code === 'AUTH_EXPIRED') {
@@ -432,12 +431,16 @@ export class CollectionService {
         if (recoveryError.code === 'RATE_LIMITED' && !rateLimitRetriedAccounts.has(account.id)) {
           rateLimitRetriedAccounts.add(account.id)
           excludedAccounts.delete(account.id)
-          this.log('warning', `无其他可用账号，已更换随机 webId，等待后重试当前目标`)
-          await wait(2000)
+          this.log('warning', `无其他可用账号，已更换随机 webId，短暂退避后重试当前目标`)
+          await wait(1200)
           continue
         }
         if (result) return { result, account }
         throw recoveryError
+      }
+
+      if (recoveryError.code === 'RATE_LIMITED') {
+        await wait(600)
       }
 
       this.accounts = next.accounts

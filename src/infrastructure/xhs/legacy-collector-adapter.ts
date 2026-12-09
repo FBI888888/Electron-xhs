@@ -20,8 +20,19 @@ interface LegacyBloggerApi {
   getFansHistory(userId: string, cookies: string): Promise<LegacyResult>
 }
 
+interface LegacyPerformanceOptions {
+  includeBaseSummary?: boolean
+  concurrency?: number
+  spacingMs?: number
+}
+
 interface LegacyPerformanceApi {
-  getPerformanceData(userId: string, fields: string[], cookies: string): Promise<LegacyResult>
+  getPerformanceData(
+    userId: string,
+    fields: string[],
+    cookies: string,
+    options?: LegacyPerformanceOptions
+  ): Promise<LegacyResult>
 }
 
 const require = createRequire(import.meta.url)
@@ -248,17 +259,13 @@ export class LegacyCollectorAdapter {
     }
 
     const labels = getPerformancePlan(performanceFieldIds).map((field) => field.label)
+    // 将基础 notes_rate (4组) + CPUV core_data (2组) 与数据表现合并去重，单博主减少 6~12 次重复/空请求
     const tasks: Array<[string, Promise<LegacyResult>]> = [
       ['summary', bloggerApi.getDataSummary(userId, cookies)],
-      ['performance',
-        labels.length > 0
-          ? performanceApi.getPerformanceData(userId, labels, cookies)
-          : Promise.resolve({ success: true, data: {} })],
+      ['performance', performanceApi.getPerformanceData(userId, labels, cookies, { includeBaseSummary: true })],
       ['fans-summary', bloggerApi.getFansSummary(userId, cookies)],
       ['fans-profile', bloggerApi.getFansProfile(userId, cookies)],
       ['brands', bloggerApi.getRecentBrands(userId, cookies)],
-      ['cpuv', bloggerApi.getCoreDataCpuv(userId, cookies)],
-      ['notes-rate', bloggerApi.getNotesRate(userId, cookies)],
       ['fans-history', bloggerApi.getFansHistory(userId, cookies)]
     ]
 
